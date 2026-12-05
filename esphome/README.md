@@ -232,7 +232,8 @@ hostname is `tag-station.local`, from the `name` substitution. The
 connection is encrypted with the key in `api_encryption_key`, which the
 tool needs.
 
-The tool doesn't exist yet. It's workstreams 3 and 4 of the plan.
+The tool doesn't exist yet. Its station client is workstream 2 of the
+plan, its codec is workstream 3, and its command line is workstream 4.
 
 ## Status
 
