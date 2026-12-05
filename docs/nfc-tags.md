@@ -361,22 +361,30 @@ These files go in the repository:
 | `esphome/components/tag_station/` | A small local ESPHome component, described below. |
 | `esphome/README.md` | The wiring, how to flash the device, the two actions, and how the tool reaches it. |
 
-The configuration pins the external `pn5180` component to a commit. The
-upstream repository changes often and has one author, so the device
-doesn't follow its main branch. The plan was read at commit `fcdc3c0`,
-but the configuration pins `7cecbc4`, the parent of `4933f76`. Commit
-`4933f76` and later, `fcdc3c0` among them, call `setup_wake_interrupt`,
-which ESPHome 2026.11.2 doesn't have, so they don't compile on it. Between
-`7cecbc4` and `fcdc3c0` only the reader's `pn5180.cpp` and `pn5180.h`
-differ, in helper substitutions, and nothing in `openprinttag`.
+The configuration pins the external `pn5180` component to a commit of a
+fork, `ross/esphome-components` at `6655b0a`. That commit is upstream's
+`7cecbc4` plus one fix. The upstream repository changes often and has one
+author, so the device doesn't follow its main branch.
+
+- **Why `7cecbc4`.** The plan was read at commit `fcdc3c0`. Commit
+  `4933f76` and later, `fcdc3c0` among them, call `setup_wake_interrupt`,
+  which ESPHome 2026.11.2 doesn't have, so they don't compile on it.
+  `7cecbc4` is the parent of `4933f76`. Between `7cecbc4` and `fcdc3c0`
+  only the reader's `pn5180.cpp` and `pn5180.h` differ, in helper
+  substitutions, and nothing in `openprinttag`.
+- **Why a fork.** Upstream's `write()` sends its frames in the RF
+  configuration that's loaded, and each poll ends with the ISO 14443A one
+  loaded, so a write from an API action never reached the tag. The fix
+  loads the ISO 15693 configuration first. When upstream has the fix and
+  builds on a released ESPHome, pin upstream again.
 
 The `pn5180` component gives a tag's memory only to C++ listeners, and
 its `openprinttag` component passes on only the decoded record. The local
 component is a small listener. It keeps the memory of the tag on the
 reader and offers two API actions: one returns the UID and the memory,
-and one writes bytes at an offset. It's expected to need only the
-reader's public API, and so no fork. It uses only `add_listener` and
-`write`.
+and one writes bytes at an offset. It needs only the reader's public
+API, `add_listener` and `write`. The fork is for the fix inside the
+reader, not for the local component.
 
 Both stages are in the one file, `tag-station.yaml`. The first stage is
 the upstream `pn5180` and `openprinttag` components, which report the UID
@@ -524,8 +532,8 @@ were read in source, at the version named:
   0.27.0 and 0.27.1 boundaries come from Spoolman's wiki and its release
   tags.
 - **The ESPHome components**, at `fcdc3c0`, with the code the device
-  pins, `7cecbc4`, differing only in helper substitutions in the
-  reader: the listener interface, the
+  pins, the fork's `6655b0a`, differing only in helper substitutions in
+  the reader and in the fork's fix to `write()`: the listener interface, the
   write call, how the reader sizes a tag's memory, and "a few
   centimeters" of range, which is the component's own claim.
 - **ESPHome and `aioesphomeapi`**, on their main branches: action

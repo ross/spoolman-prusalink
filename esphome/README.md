@@ -37,10 +37,12 @@ ESPHome 2026.11.2, and its `min_version` is 2026.11.0:
 pip install esphome
 ```
 
-The configuration pins the upstream reader component to a commit that
-works with these versions. Later upstream commits call a helper that
-ESPHome 2026.11.2 doesn't have, so don't move the pin without checking
-that the build still works.
+The configuration pins the reader component to a commit of a fork,
+`ross/esphome-components`. That commit is an upstream commit that works
+with these versions, plus one fix: without it, a write from the
+`write_tag` action never reaches the tag. Later upstream commits call a
+helper that ESPHome 2026.11.2 doesn't have, so don't move the pin without
+checking that the build still works and that it has the fix.
 
 To flash the device:
 
@@ -152,7 +154,7 @@ messages:
 | `the last write hasn't been read back` | `write_pending` is still `true`. |
 | `the data isn't hex bytes` | `data` is empty, has an odd number of characters, or isn't hex. |
 | `the write goes past the memory the reader holds` | `offset` is negative, or `offset` plus the data's length is past the end of `memory`. |
-| `the reader is busy, try again` | A poll is in progress. Retry. |
+| `the reader is busy, try again` | A poll is in progress. Retry. If retries keep failing, the reader can't load its RF configuration, and the device's log says so. |
 
 ### What the reader holds
 
@@ -228,8 +230,10 @@ The reader stops at block 256, so with 4-byte blocks it holds at most
   poll is in progress. A poll keeps it busy for roughly 50 to 60 ms of
   each second. That's inferred from the 50 ms receive timeout and the
   1 s poll interval, and it isn't measured. One retry after about
-  100 ms is normally enough. Other refusals come from the checks before
-  it, so a failed read doesn't show as this message. It shows as an empty
+  100 ms is normally enough. The same message also covers a reader that
+  can't load its RF configuration, which a retry doesn't fix and the
+  device's log names. Other refusals come from the checks before it, so
+  a failed read doesn't show as this message. It shows as an empty
   `uid`, which gives `that tag isn't on the reader`, or as `write_pending`
   staying `true`.
 

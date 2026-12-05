@@ -56,7 +56,8 @@ const char *TagStation::start_write_(const std::string &uid, int32_t offset, con
   std::vector<uint8_t> data(len);
   if (!parse_hex(data_hex, data.data(), len))
     return "the data isn't hex bytes";
-  // The reader's other refusals are checked above, so this one is a poll in progress
+  // The reader's other refusals are checked above, so this one is a poll in progress, or a
+  // reader that can't load its RF configuration, which its log names
   if (!this->reader_->write(uid.c_str(), size_t(offset), data.data(), data.size()))
     return "the reader is busy, try again";
   return nullptr;
