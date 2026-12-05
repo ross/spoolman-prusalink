@@ -68,7 +68,9 @@ class NotFound(Rejected):
 
 
 class Busy(Rejected):
-    """409: the service can't do it in its current state, such as a printer that's printing."""
+    """The service can't do it in its current state: a 409, such as from a printer that's
+    printing, or a device that says it's busy, such as the tag station's reader during a poll.
+    """
 
 
 async def send(client: httpx.AsyncClient, method: str, url: str, **kwargs: Any) -> httpx.Response:

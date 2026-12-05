@@ -161,10 +161,10 @@ container, which is in block 0. Assume 4-byte blocks:
 
 | Block 0 | The reader holds |
 | --- | --- |
-| All zero, as on a blank tag | 8 bytes, blocks 0 and 1 |
+| Byte 0 isn't `E1` or `E2`, and byte 2 is 0, as on a blank tag, which is all zero | 8 bytes, blocks 0 and 1 |
 | Byte 0 isn't `E1` or `E2`, and byte 2 isn't 0 | 4 bytes, block 0 |
 | Byte 0 is `E1` or `E2`, and byte 2 is N | N x 8 bytes, counted from block 0, so the container is included |
-| Byte 0 is `E1` or `E2`, and byte 2 is 0 | An 8-byte container: bytes 6 and 7 are the size in 8-byte units, so the reader holds that number x 8 bytes |
+| Byte 0 is `E1` or `E2`, and byte 2 is 0 | An 8-byte container: bytes 6 and 7 are the size in 8-byte units, so the reader holds that number x 8 bytes, and never fewer than 8 |
 
 The reader stops at block 256, so with 4-byte blocks it holds at most
 1,024 bytes. Only larger blocks reach its 2,048-byte limit.
