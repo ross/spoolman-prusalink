@@ -43,7 +43,7 @@ rewrite its row as the answer and update the workstreams it changes.
 | D11 | The bridge writes nothing to an INDX today (BF14). Does the flow for printers with no tag reader target the INDX, or only the MK4 family? | Answered, 2026-12-04: the INDX. Workstream 6 waits on workstream 7 of [bridge-fixes.md](bridge-fixes.md), "Writes to toolchangers", for the write to the printer. | Workstream 6. |
 | D12 | The Core One L has no tag reader fitted. Does it get one? | Answered, 2026-12-04: yes, before the INDX upgrade. Fitting it is a prerequisite of workstream 5 and of workstream 8's live check, and the upgrade is the deadline for both. | Workstreams 5 and 8. |
 | D13 | What does the tool do when a spool in Spoolman lacks a field its tag needs? | It refuses to write and names the field. Spoolman leaves the vendor, the filament's name, its material, and its weight optional, and the material must also fit the printer's name rule: one to seven characters from `a-zA-Z0-9_-`. The alternatives are a prompt and a default value. The bridge can't prompt, so in workstream 9 the choice is between refusing and a default. | Workstreams 4 and 9. |
-| D14 | If the upstream `pn5180` component fails workstream 2, what replaces it? | Decide then, from what failed. The options are a fix sent upstream, a fork, and a reader component of your own. | Workstream 2, only if it fails. |
+| D14 | If the upstream `pn5180` component fails workstream 2, what replaces it? | Answered, 2026-12-05: it failed, because a write between polls never reached the tag. The fix is one call, so it's sent upstream as [randybb/esphome-components pull request 1](https://github.com/randybb/esphome-components/pull/1), and the device pins a fork that has it until upstream does. | Nothing. |
 | D15 | Does a tag with the assigned spool's UUID confirm an unconfirmed swap? | Open. Recommended: yes, in workstream 8. Today nothing the printer reports about the loaded filament confirms a swap, because a runout reload keeps the old spool's name, color, and UUID. Without this, a reload of the active spool from its new tag is flagged (S4). The decision includes the signal. The bridge's current test, that it saw the UUID appear, never passes here: the tag carries the UUID the bridge already wrote to the tool, so the reload shows the same UUID as before the unload. The confirmation needs its own signal, such as a reading with no UUID between the unload and the load. The decision also says whether a runout in a print that no poll saw, which looks the same as an idle unload, is an accepted limit. | Workstream 8. |
 | D16 | Can the attach choice replace an instance UUID that a spool already has? | Open. Recommended: yes, after a confirmation. A spool the bridge has written to a printer already has a UUID, and its factory tag can't be rewritten to match. | Workstream 4. |
 | D17 | Where is a capability container that overstates the tag's size refused? | Answered, 2026-12-05: in the station client, which refuses to write an image whose container claims more than the chip has. Every driver then gets the check, and the device stays a transport. | Workstream 2. |
@@ -451,7 +451,9 @@ board.
 - **The ESPHome component is new.** Its PN5180 and OpenPrintTag work
   dates from October 2026, it has one author, and it has no issue
   history to judge its writes by. Workstream 2 tests it before anything
-  is built on it. D14 covers a failure.
+  is built on it. It did fail there: a write between polls never reached
+  the tag. The device pins a fork with the fix (D14), and with it every
+  write in workstream 2 read back.
 - **A badly formed tag can upset the printer.**
   [Spoolman issue 1315](https://github.com/Donkie/Spoolman/issues/1315)
   reports a tag, written by another application, that made a Core One
@@ -476,7 +478,7 @@ Each workstream ends with something that works without the next one.
 | # | Workstream | Waits on | Done when |
 | --- | --- | --- | --- |
 | 1 | Hardware bring-up: the wiring, and the first-stage configuration. | Nothing. | The device reports the UID and the fields of the factory tag on a Prusament spool. |
-| 2 | The local component, its two actions, and the station client. | Workstream 1. D17, D20. | The unit suite covers the station client with a fake device. A developer script in `script/` reads the factory tag's memory and saves it as a test fixture. It writes a copy of that image to a blank tag in two steps and reads the same bytes back. It then writes a 316-byte image with a size byte of `0x28` over that copy, which is a transport check that needs no codec. That write also takes two steps, because the new container claims more than the reader holds. The script confirms that block 79 is left alone. The client refuses an image whose capability container overstates the tag (D17). `AGENTS.md` describes the new module and the script. |
+| 2 | The local component, its two actions, and the station client. | Workstream 1. | The unit suite covers the station client with a fake device. A developer script in `script/` reads the factory tag's memory and saves it as a test fixture. It writes a copy of that image to a blank tag in two steps and reads the same bytes back. It then writes a 316-byte image with a size byte of `0x28` over that copy, which is a transport check that needs no codec. That write also takes two steps, because the new container claims more than the reader holds. The script confirms that block 79 is left alone. The client refuses an image whose capability container overstates the tag (D17). `AGENTS.md` describes the new module and the script. |
 | 3 | The codec, in the bridge's package. | D2, D3, D6, D18, D20. | It decodes the firmware's stub tag, the specification's sample tag, the reference utilities' fixtures (D2), and the factory tag's fixture. It derives the instance UUID in the specification's example from that example's UID. In the integration suite, Spoolman's decoder reads its images to the same fields, which needs Spoolman 0.27.1 or later. `AGENTS.md` describes the new module. |
 | 4 | The command line: scan, import, attach, and write, with the Spoolman updates. | Workstreams 2 and 3. D4, D7, D13, D16. | Each command works against the device and a Spoolman. A write reads the tag back and compares it. The command line skips the Spoolman tag on a Spoolman older than 0.27.0. The Spoolman steps of a write and an import go where the design table says, and the unit suite covers them. The script, in `script/`, holds only the prompts. The README has a section for the station, and `AGENTS.md` describes the new module and the script. |
 | 5 | Acceptance on the printer. | Workstream 4. A tag reader fitted to the Core One L (D12). | The station's image matches a Prusa app image of the same data in every field the printer reads. The printer reports the instance UUID that the codec derived for the factory tag. A tag the station wrote goes on a spool that isn't the active one. That spool is assigned to the tool's location and then loaded. It loads on the Core One L as a tag load, the printer tracks usage on it, and the bridge charges the spool with no flag. |
@@ -516,10 +518,23 @@ Don't open the pull request first. Whether the author takes outside
 changes is unknown, the right interface isn't known until a blank tag has
 been written on hardware, and nothing in this plan waits on a merge.
 
+Workstreams 1 and 2 are done. On 2026-12-05, with the fork's fix, the
+station client did these on an ICODE SLIX2 tag:
+
+- A blank tag read as 8 zero bytes. The copy of the factory image went
+  on in two steps and read back with the same 312 bytes. The Prusa phone
+  app then read that tag as the factory spool.
+- A 316-byte image with a size byte of `0x28` went over the copy and
+  read back, with a nonzero last block. The reader then held 320 bytes,
+  and block 79 was `00 00 00 00` before and after.
+- A tag that isn't ISO 15693 showed its UID on the sensor. `read_tag`
+  reported no tag, and nothing was written.
+
 ## What isn't verified
 
-Only the device's firmware has run, as far as its status says. These
-were read in source, at the version named:
+The device's firmware and the station client have run, as far as the
+status above and the device's own status say. These were read in source,
+at the version named:
 
 - **The bridge**, at `1f4d51d`.
 - **The firmware's tag code**, in a checkout at `cac418526`. That branch
@@ -547,14 +562,11 @@ were read in source, at the version named:
 
 These are inferred or untested:
 
-- The blank-tag behavior is read from the component's code, not tested.
 - The reader counts the container's size from block 0. The factory tag
   uses `0x27`. What the Prusa app writes isn't known.
-- No write has run on a PN5180. The 316-byte limit and block 79 come from
-  another project's notes.
-- The local component uses only the reader's public API, `add_listener`
-  and `write`, so it needs no fork. The listener path has run and read
-  a tag. The `write` call hasn't run.
+- That block 79 is a counter comes from another project's notes. The
+  station has never written it, and it read as zeros on the one blank
+  tag tested.
 - The WROVER pin table is wired, and the reader reads a tag on it. The
   WROOM-32 table hasn't been wired.
 - How Spoolman's `create: true` picks the vendor and filament wasn't read
