@@ -246,9 +246,9 @@ hostname is `tag-station.local`, from the `name` substitution. The
 connection is encrypted with the key in `api_encryption_key`, which the
 tool needs.
 
-The station client is `src/spoolman_prusalink/tagstation.py`, and
-`script/tag-station` reads a tag's memory and writes an image file with
-it. The tool's codec is workstream 3 of the plan, and its command line
+The station client is `src/spoolman_prusalink/tagstation.py`.
+`script/tag-station` uses it to read a tag's memory and to write an
+image file to a tag. The tool's codec is workstream 3 of the plan, and its command line
 is workstream 4.
 
 ## Status
@@ -268,6 +268,6 @@ As of 2026-12-05:
   ICODE SLIX2 tag: a copy of the factory tag's 312 bytes in two steps,
   and then a 316-byte image with a size byte of `0x28`. Each read back
   with the same bytes, and block 79 was unchanged. The Prusa phone app
-  read the copy as the factory spool.
-- A tag that isn't ISO 15693 shows its UID on the sensor, and `read_tag`
-  reports no tag.
+  showed the factory spool's data for the copy, checked by eye.
+- An ISO 14443A tag showed its UID on the sensor, and `read_tag`
+  reported no tag.

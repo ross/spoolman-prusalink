@@ -171,7 +171,10 @@ class TagStation:
                 message = resp.error_message
             if message != BUSY_MESSAGE:
                 raise Rejected(f"the tag station refused the write: {message}")
-        raise Busy(f"the tag station's reader was busy {BUSY_TRIES} times")
+        raise Busy(
+            f"the tag station's reader was busy {BUSY_TRIES} times; if it stays busy, "
+            "see the device's log"
+        )
 
     async def _settle(self, uid: str) -> TagReading:
         """Wait until the reader has read tag `uid` since the last write."""
