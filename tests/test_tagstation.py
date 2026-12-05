@@ -81,8 +81,11 @@ async def test_write_image_writes_a_tag_with_the_container_in_one_step():
 async def test_write_image_leaves_the_bytes_past_the_image_alone():
     marker = bytes.fromhex("a1a2a3a4 b1b2b3b4")
     fake = FakeStation(bytes.fromhex("e1402801") + bytes(308) + marker)
-    await station(fake).write_image(UID, FACTORY)
-    assert fake.chip[:312] == FACTORY
+    # The image claims 320 bytes and is 312 long, so the reader holds the marker
+    # throughout, and a client that padded the image would overwrite it.
+    image = bytes.fromhex("e1402801") + FACTORY[4:]
+    await station(fake).write_image(UID, image)
+    assert fake.chip[:312] == image
     assert fake.chip[312:CHIP_BYTES] == marker
 
 

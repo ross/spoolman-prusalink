@@ -208,7 +208,9 @@ The reader stops at block 256, so with 4-byte blocks it holds at most
   a mix of old and new bytes and claim more than the chip has, and the
   station can't read or repair the tag. A write of block 0 alone lands or
   doesn't. Once block 0 holds a 4-byte container, whose byte 2 isn't 0,
-  no other block changes the size.
+  no other block changes the size. So use a 4-byte container: with byte 2
+  = 0 in the new block 0, the size comes from the old block 1 until
+  block 1 is written too.
 - **The reader writes only the blocks that changed.** It compares your
   bytes with its copy of the memory and writes each block that differs,
   in whole blocks. A write of identical bytes writes nothing, but it
