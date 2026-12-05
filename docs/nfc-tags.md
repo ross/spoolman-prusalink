@@ -110,8 +110,8 @@ know what a tag means.
 | Device | ESP32 with a PN5180, on ESPHome | Reads the chip's UID and the tag's memory. Writes bytes at an offset. |
 | Codec | Python, in the bridge's package | Decodes a tag image to fields, and encodes fields to a tag image. Derives the UUIDs the way the firmware does. |
 | Station client | Python, in the bridge's package | Talks to the device with `aioesphomeapi`. Reads a tag, writes an image, and applies the device's caller rules: the size check (D17), the retries, the read-back, and the two writes for a tag whose reader copy is smaller than the image, such as a blank tag. |
-| Spoolman steps | Python. Recommended: in the bridge's package, beside its Spoolman modules. Ross hasn't confirmed the place. | The parts of a write and an import that touch Spoolman: refusing a spool with a missing field (D13), minting and storing the UUID, and registering the chip's UID (D7). |
-| Command line | A developer script, in `script/` | Runs the scan, import, attach, and write commands by hand, over the bridge's package. It holds only the prompts. |
+| Spoolman steps | Python, in the bridge's package, beside its Spoolman modules. Ross confirmed the place on 2026-12-05: the bridge owns these steps. | The parts of a write and an import that touch Spoolman: refusing a spool with a missing field (D13), minting and storing the UUID, and registering the chip's UID (D7). |
+| Command line | A developer script, in `script/` | An add-on to the bridge. Runs the scan, import, attach, and write commands by hand, over the bridge's package, and holds only the prompts. It could later ask a running bridge to act instead of driving the station itself. The bridge serves no requests today, so that needs a design first. |
 | Bridge | Python | Later, drives the station client itself and writes tags from Spoolman's fields (D19, workstream 9). |
 
 In this plan, "the tool" means the codec and the station client with
