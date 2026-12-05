@@ -257,6 +257,8 @@ end Status.
 | M6 | `test_spoolman.py::test_m6_flagged_spool_gone_while_its_flag_fails` | Spool deleted or archived while its flag fails: end logged once; archived flag cleared. |
 | M6 | `test_spoolman.py::test_m6_flags_by_others_left_alone` | A flag someone else wrote stays while the bridge sets and clears its own elsewhere. |
 | M7 | `test_spoolman.py::test_m7_density_edit_applies_to_later_charges` | Density edited in Spoolman: later charges use the new one, earlier aren't recalculated. |
+| M8 | `test_tags.py::test_m8_spoolman_reads_an_encoded_tag` | A tag as the station writes it: Spoolman reads the fields the codec was given. |
+| M8 | `test_tags.py::test_m8_spoolman_reads_the_factory_tag_as_the_codec_does` | The Prusament factory tag: Spoolman's fields match the codec's, UUID derived alike. |
 | K1 | `test_swaps.py::test_k1_claim_handled_once_when_clearing_fails` | Clearing a claim's box fails: the claim is handled once, and the failure logged once. |
 | K1 | `test_swaps.py::test_k1_claim_ticked_before_the_first_start` | A claim already ticked at the first start: the spool is the baseline's, the box cleared. |
 | K2 | `test_swaps.py::test_k2_two_claims_in_one_tool` | Two claims in one tool in one poll: the most recently used spool wins, once. |

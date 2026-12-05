@@ -88,6 +88,14 @@ The decisions are in pure code, and `app.py` does the I/O around them:
 - `printer_sync.py` builds the G-code job that sets the printer's filament. PrusaLink has
   no write endpoint for filament, so the bridge uploads a small `M865` job and runs it as
   a print.
+- `openprinttag.py` is the OpenPrintTag codec: it decodes a tag image to fields, encodes
+  fields to the image the tag station writes, and derives the specification's UUIDs. It
+  needs `cbor2` from the `station` extra, imports nothing else from the bridge, and the
+  poll loop doesn't use it yet. Its decoder accepts the layouts real tags have, and its
+  encoder refuses anything the printer or Spoolman might misread, so keep the encoder's
+  output byte for byte equal to the reference utilities'. The field tables are copied from
+  the specification at `SPEC_COMMIT`. The images it's tested against are in
+  `tests/fixtures/openprinttag/`, and `tests/fixtures/README.md` says where each came from.
 
 The clients, `prusalink.py`, `spoolman.py`, and `tagstation.py`, raise the `ServiceError`
 hierarchy in `errors.py`. The PrusaLink client also raises `NoFilamentEndpoint` when the
