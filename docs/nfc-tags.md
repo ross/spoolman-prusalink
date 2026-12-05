@@ -270,13 +270,17 @@ Each workstream ends with something that works without the next one.
 
 | # | Workstream | Done when |
 | --- | --- | --- |
-| 1 | Hardware bring-up: the wiring, and the first-stage configuration. | The device reports the UID and the fields of a tag the Prusa app wrote. |
-| 2 | The local component and its two actions. | A script reads a tag's memory, writes a blank tag in two steps, and reads the same bytes back. It also confirms that an image of 316 bytes writes and that block 79 is left alone. |
-| 3 | The codec. | It decodes the firmware's stub tag and the specification's sample tag. Spoolman's decoder and the reference utilities read its images to the same fields. It derives the instance UUID that the printer reports for the same tag. |
+| 1 | Hardware bring-up: the wiring, and the first-stage configuration. | The device reports the UID and the fields of the factory tag on a Prusament spool. |
+| 2 | The local component and its two actions. | A script reads the factory tag's memory and saves it as a test fixture. It a blank tag in two steps and reads the same bytes back. It also confirms that an image of 316 bytes writes and that block 79 is left alone. |
+| 3 | The codec. | It decodes the firmware's stub tag, the specification's sample tag, and the factory tag's fixture. Spoolman's decoder and the reference utilities read its images to the same fields. It derives the instance UUID that the printer reports for the same tag. |
 | 4 | The tool: scan, import, and write, with the Spoolman updates. | Each command works against the device and a Spoolman, and the unit suite covers the tool with a fake device. |
 | 5 | Acceptance on the printer. | A tag the station wrote loads on the Core One L as a tag load, the printer tracks usage on it, and the bridge matches the spool. |
 | 6 | Assigning a scanned spool to a tool. | A scan at the station moves the spool to a tool's location, and the bridge writes the printer. |
 | 7 | Upstream. | The issue is answered, and the local component is removed or kept. |
+
+A Prusament spool with a factory tag is on hand. It's the first tag the
+device reads, the codec's real sample, and the import command's test.
+The station never writes to it.
 
 Workstream 3 doesn't need the hardware, so it can run beside workstreams
 1 and 2. Workstream 5 also unblocks the tag traces that
