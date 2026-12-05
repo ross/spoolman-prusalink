@@ -34,6 +34,7 @@ a fresh clone or worktree needs no setup step.
 | `script/demo` | Runs a Spoolman container, the simulator, and the bridge together. |
 | `script/server` | Runs the bridge with `./config.toml`. `script/server once` polls once and exits. |
 | `script/firmware-check` | Compares the copied firmware tables with the firmware source. |
+| `script/tag-station read` | Reads the tag on the tag station. `write FILE` writes an image to it. |
 | `.venv/bin/python -m integration.table --write` | Regenerates the scenario table in `integration/README.md`. |
 
 Before you finish a change, run `script/test` and `script/lint`. CI also runs
@@ -88,12 +89,14 @@ The decisions are in pure code, and `app.py` does the I/O around them:
   no write endpoint for filament, so the bridge uploads a small `M865` job and runs it as
   a print.
 
-The clients, `prusalink.py` and `spoolman.py`, raise the `ServiceError` hierarchy in
-`errors.py`. The PrusaLink client also raises `NoFilamentEndpoint` when the firmware has
-no filament endpoint or no usage counters, and `PrinterBridge.read()` catches it
-separately. The rest of the bridge never sees `httpx` or parsing errors, and it doesn't
-catch broader exceptions, so an error from the bridge's own code isn't mistaken for a
-bad answer.
+The clients, `prusalink.py`, `spoolman.py`, and `tagstation.py`, raise the `ServiceError`
+hierarchy in `errors.py`. The PrusaLink client also raises `NoFilamentEndpoint` when the
+firmware has no filament endpoint or no usage counters, and `PrinterBridge.read()` catches
+it separately. `tagstation.py` is the client for the tag station, the NFC reader in
+`esphome/`. It needs the `station` extra, which installs `aioesphomeapi`, and the poll
+loop doesn't use it yet. See `docs/nfc-tags.md`. The rest of the bridge never sees
+`httpx`, `aioesphomeapi`, or parsing errors, and it doesn't catch broader exceptions, so
+an error from the bridge's own code isn't mistaken for a bad answer.
 
 The bridge keeps its state in SQLite through `db.py`: per-tool state, flags, runouts,
 claims, the charge outbox, and the ledger. `state.py` is the same state in memory. The

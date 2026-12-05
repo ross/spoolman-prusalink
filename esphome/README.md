@@ -161,10 +161,10 @@ container, which is in block 0. Assume 4-byte blocks:
 
 | Block 0 | The reader holds |
 | --- | --- |
-| All zero, as on a blank tag | 8 bytes, blocks 0 and 1 |
+| Byte 0 isn't `E1` or `E2`, and byte 2 is 0, as on a blank tag, which is all zero | 8 bytes, blocks 0 and 1 |
 | Byte 0 isn't `E1` or `E2`, and byte 2 isn't 0 | 4 bytes, block 0 |
 | Byte 0 is `E1` or `E2`, and byte 2 is N | N x 8 bytes, counted from block 0, so the container is included |
-| Byte 0 is `E1` or `E2`, and byte 2 is 0 | An 8-byte container: bytes 6 and 7 are the size in 8-byte units, so the reader holds that number x 8 bytes |
+| Byte 0 is `E1` or `E2`, and byte 2 is 0 | An 8-byte container: bytes 6 and 7 are the size in 8-byte units, so the reader holds that number x 8 bytes, and never fewer than 8 |
 
 The reader stops at block 256, so with 4-byte blocks it holds at most
 1,024 bytes. Only larger blocks reach its 2,048-byte limit.
@@ -200,7 +200,17 @@ The reader stops at block 256, so with 4-byte blocks it holds at most
   logs `Write aborted` and drops the remaining blocks. When
   `write_pending` clears, read back, compare with what you wrote, and
   send the same write again if they differ. The reader rewrites only the
-  blocks that differ.
+  blocks that differ, so a resend repairs a torn write, but only while
+  the tag stays readable.
+- **Change block 0 on its own, before the rest.** The reader sizes the
+  tag from block 0, and also from block 1 when byte 2 is 0. If one write
+  changes both blocks and only one of them lands, the size can come from
+  a mix of old and new bytes and claim more than the chip has, and the
+  station can't read or repair the tag. A write of block 0 alone lands or
+  doesn't. Once block 0 holds a 4-byte container, whose byte 2 isn't 0,
+  no other block changes the size. So use a 4-byte container: with byte 2
+  = 0 in the new block 0, the size comes from the old block 1 until
+  block 1 is written too.
 - **The reader writes only the blocks that changed.** It compares your
   bytes with its copy of the memory and writes each block that differs,
   in whole blocks. A write of identical bytes writes nothing, but it
