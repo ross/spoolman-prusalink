@@ -32,7 +32,7 @@ rewrite its row as the answer and update the workstreams it changes.
 | ID | Question | Recommendation | Blocks |
 | --- | --- | --- | --- |
 | D1 | Where does the Python tool live? | Answered, 2026-12-05: in three parts. The codec and the station client are permanent, and they live in the bridge's package, `src/spoolman_prusalink/`, because the bridge is expected to drive tag writing (D19). The command line is a thin developer script over those two modules. | Workstreams 2, 3, and 4. |
-| D2 | Does the tool use its own encoder, or the reference utilities from the specification's repository? | Answered, 2026-12-05: its own, on `cbor2`. The reference utilities aren't packaged, and they depend on numpy, jinja2, and five other libraries. To keep those out of the development and CI environments, generate a few images with the reference utilities once, commit them as fixtures with the script that made them, and test the codec against the fixtures. Keep the codec free of the bridge's other modules, so it can become its own package if others would use it. | Workstream 3. |
+| D2 | Does the tool use its own encoder, or the reference utilities from the specification's repository? | Answered, 2026-12-05: its own, on `cbor2`. The reference utilities aren't packaged, and they depend on numpy, jinja2, and five other libraries. To keep those out of the development and CI environments, generate a few images with the reference utilities once, commit them as fixtures with the script that made them, and test the codec against the fixtures. Write it with an eye on making it its own package later, if others would use it. | Workstream 3. |
 | D3 | What `instance_uuid` does a tag the station writes carry? | Answered, 2026-12-05: the spool's instance UUID from Spoolman, stored in the tag. The tool mints one if the spool has none. The spool then has one identity for a menu load and a tag load. | Workstreams 3 and 4. |
 | D4 | When the station imports a factory tag, who creates the spool? | Open. Spoolman's scan endpoint creates a spool from a decoded tag with `create: true`. Workstream 4 first checks how that picks or reuses the vendor and filament. If it duplicates them, the tool creates the records itself. | Workstream 4. |
 | D5 | Does the station write-protect the tags it writes? | No. A tag you wrote is a tag you can rewrite when the spool's data changes in Spoolman. | Nothing, if the answer is no. A yes adds a lock action to workstreams 2 and 4. |
@@ -48,7 +48,7 @@ rewrite its row as the answer and update the workstreams it changes.
 | D15 | Does a tag with the assigned spool's UUID confirm an unconfirmed swap? | Open. Recommended: yes, in workstream 8. Today nothing the printer reports about the loaded filament confirms a swap, because a runout reload keeps the old spool's name, color, and UUID. Without this, a reload of the active spool from its new tag is flagged (S4). The decision includes the signal. The bridge's current test, that it saw the UUID appear, never passes here: the tag carries the UUID the bridge already wrote to the tool, so the reload shows the same UUID as before the unload. The confirmation needs its own signal, such as a reading with no UUID between the unload and the load. The decision also says whether a runout in a print that no poll saw, which looks the same as an idle unload, is an accepted limit. | Workstream 8. |
 | D16 | Can the attach choice replace an instance UUID that a spool already has? | Open. Recommended: yes, after a confirmation. A spool the bridge has written to a printer already has a UUID, and its factory tag can't be rewritten to match. | Workstream 4. |
 | D17 | Where is a capability container that overstates the tag's size refused? | Answered, 2026-12-05: in the station client, which refuses to write an image whose container claims more than the chip has. Every driver then gets the check, and the device stays a transport. | Workstream 2. |
-| D18 | Does a tag the station writes copy the factory tag's layout: a size byte of `0x27`, so a 312-byte image, and a URI record before the OpenPrintTag record? | Answered, 2026-12-05: copy the size, `0x27` and 312 bytes, because it's the layout the printer is known to read. Leave the URI record out unless workstream 5 shows the printer needs it, and keep it possible to add back. The Prusa app read a station-written copy that has the URI record; nothing of Prusa's has read a tag without one yet. | Workstream 3. |
+| D18 | Does a tag the station writes copy the factory tag's layout: a size byte of `0x27`, so a 312-byte image, and a URI record before the OpenPrintTag record? | Answered, 2026-12-05: copy the size, `0x27` and 312 bytes, because it's the layout the printer is known to read. Leave the URI record out unless workstream 5 shows the printer needs it. The Prusa app read a station-written copy that has the URI record; nothing of Prusa's has read a tag without one yet. | Workstream 3. |
 | D19 | What makes the bridge write a tag? | Open. The direction: fields on a spool in Spoolman, such as a checkbox, tell the bridge what to write to a blank tag that it sees at the station, so a tap makes a tag for a spool that has none. Still to decide: what happens when two spools ask at once, whether a tag that isn't blank can be written, and what a tap does when no spool asks. | Workstream 9. |
 | D20 | How does the package carry `cbor2` and `aioesphomeapi`? | Answered, 2026-12-05: as an optional extra named `station`, which the `dev` extra includes so that the unit suite can import them. The image installs no extras, so it doesn't carry them before the bridge uses them. Workstream 9 then chooses between making them requirements of every bridge and keeping the extra for bridges that have a station. | Workstreams 2, 3, and 9. |
 
@@ -194,13 +194,12 @@ than 316 bytes, blocks 0 to 78, and the station writes 312, blocks 0 to
 77 (D18). Block 79 is a counter that can't be written. The aux region
 starts on a block boundary.
 
-The Prusament factory tag, read at the station on 2026-12-05, differs
-from that in two ways. Its capability container is `E1 40 27 01`, so its
-image is 312 bytes, blocks 0 to 77, and the NDEF terminator is the last
-byte. Its NDEF message has two records: a URI record, then the
-`application/vnd.openprinttag` record. Its aux region is an empty map at
-byte 276, the start of block 69. A tag the station writes copies the
-size and leaves the URI record out (D18).
+The Prusament factory tag, read at the station on 2026-12-05, has the
+size the station writes: its capability container is `E1 40 27 01`, and
+the NDEF terminator is the last byte. Its aux region is an empty map at
+byte 276, the start of block 69. It differs in one way: its NDEF message
+has a URI record before the `application/vnd.openprinttag` record. A tag
+the station writes leaves the URI record out (D18).
 
 ### What a scan leads to
 
@@ -493,8 +492,7 @@ Each workstream ends with something that works without the next one.
 Workstream 5 and workstream 8's live check must finish before the INDX
 upgrade.
 
-Workstreams 3 and 8 need no station hardware, so they can run beside
-workstreams 1 and 2.
+Workstreams 3 and 8 need no station hardware.
 
 A Prusament spool with a factory tag is on hand. It's the first tag the
 device reads, the codec's real sample, and the import command's test.
