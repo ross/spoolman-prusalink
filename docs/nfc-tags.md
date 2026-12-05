@@ -527,8 +527,8 @@ These are inferred or untested:
 - No write has run on a PN5180. The 316-byte limit and block 79 come from
   another project's notes.
 - The local component uses only the reader's public API, `add_listener`
-  and `write`, so it needs no fork. That's from reading the code. It
-  hasn't run.
+  and `write`, so it needs no fork. The listener path has run and read
+  a tag. The `write` call hasn't run.
 - The WROVER pin table is wired, and the reader reads a tag on it. The
   WROOM-32 table hasn't been wired.
 - How Spoolman's `create: true` picks the vendor and filament wasn't read

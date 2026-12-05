@@ -99,8 +99,9 @@ The serial log viewer can also print one fragment of a line many times
 while that happens. The device isn't logging that.
 
 A tag on the reader logs the tag's UID and type. For an ISO 15693 tag,
-which an OpenPrintTag is, the reader then logs how many bytes of memory
-it read, and the decoder logs how many fields the tag holds:
+which an OpenPrintTag is, the `tag_station` component then logs how many
+bytes of memory the reader read, and the decoder logs how many fields
+the tag holds. Both of those lines are at the debug level:
 
 ```text
 Tag E0-04-01-08-00-00-00-00 (ISO 15693)
@@ -173,7 +174,12 @@ The reader stops at block 256, so with 4-byte blocks it holds at most
 - **A container that claims more memory than the chip has makes the tag
   unreadable at the station.** The reader reads up to the claimed size.
   The read past the chip's last block fails, and the reader retries from
-  the start on every poll. `uid` stays empty and every write is refused.
+  the start on every poll. What you see depends on how the tag got that
+  way. A tag that arrives with such a container shows an empty `uid`.
+  A tag that the station's own write put in that state keeps its `uid`
+  and the memory from before the write, with `write_pending` `true`,
+  until it leaves the reader. Either way every write is refused, so
+  stop waiting for `write_pending` after a few seconds.
   The station can't repair such a tag: another reader or a phone must
   rewrite block 0. Before a write that touches the first 8 bytes, check
   that the container's size doesn't exceed the chip. On an ICODE SLIX2

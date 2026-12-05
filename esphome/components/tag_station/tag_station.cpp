@@ -20,7 +20,7 @@ void TagStation::on_type5_memory(const char *uid, const std::vector<uint8_t> &me
 // The reader also reports a removal before it announces a different ISO 15693 tag
 void TagStation::on_tag_removed(const char *uid) {
   if (this->uid_ != uid)
-    return;  // an ISO 14443A tag
+    return;  // an ISO 14443A tag, or an ISO 15693 tag whose memory was never read
   this->uid_.clear();
   this->memory_.clear();
   this->write_pending_ = false;
