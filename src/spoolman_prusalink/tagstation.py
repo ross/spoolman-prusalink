@@ -22,7 +22,8 @@ from .errors import BadAnswer, Busy, Rejected, Unreachable, parsing
 SLIX2_BYTES = 320
 
 # The device's refusal while a poll is in progress, which passes. It refuses for about
-# 60 ms of each second, so a retry after 100 ms normally goes through.
+# 60 ms of each second, so a retry after 100 ms normally goes through. A reader that can't
+# load its RF configuration answers the same, and doesn't recover.
 BUSY_MESSAGE = "the reader is busy, try again"
 BUSY_TRIES = 5
 BUSY_WAIT = 0.1
@@ -171,7 +172,10 @@ class TagStation:
                 message = resp.error_message
             if message != BUSY_MESSAGE:
                 raise Rejected(f"the tag station refused the write: {message}")
-        raise Busy(f"the tag station's reader was busy {BUSY_TRIES} times")
+        raise Busy(
+            f"the tag station's reader was busy {BUSY_TRIES} times; if it stays busy, "
+            "see the device's log"
+        )
 
     async def _settle(self, uid: str) -> TagReading:
         """Wait until the reader has read tag `uid` since the last write."""

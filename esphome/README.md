@@ -246,8 +246,10 @@ hostname is `tag-station.local`, from the `name` substitution. The
 connection is encrypted with the key in `api_encryption_key`, which the
 tool needs.
 
-The tool doesn't exist yet. Its station client is workstream 2 of the
-plan, its codec is workstream 3, and its command line is workstream 4.
+The station client is `src/spoolman_prusalink/tagstation.py`.
+`script/tag-station` uses it to read a tag's memory and to write an
+image file to a tag. The tool's codec is workstream 3 of the plan, and its command line
+is workstream 4.
 
 ## Status
 
@@ -262,4 +264,10 @@ As of 2026-12-05:
 - With the Prusament factory tag on the reader, `read_tag` returns its
   UID and 312 bytes of memory, and the sensors show its brand, material,
   color, weights, and print temperatures.
-- No write has run.
+- With the reader pinned to the fork, the station client wrote a blank
+  ICODE SLIX2 tag: a copy of the factory tag's 312 bytes in two steps,
+  and then a 316-byte image with a size byte of `0x28`. Each read back
+  with the same bytes, and block 79 was unchanged. The Prusa phone app
+  showed the factory spool's data for the copy, checked by eye.
+- An ISO 14443A tag showed its UID on the sensor, and `read_tag`
+  reported no tag.
