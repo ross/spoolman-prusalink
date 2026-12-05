@@ -26,12 +26,14 @@ esp32:
     type: esp-idf
 
 external_components:
-  # Pinned to a commit: the repository changes often and has one author. The next commit,
-  # 4933f76, needs helpers that ESPHome 2026.11 doesn't have.
+  # A fork of randybb/esphome-components, pinned to a commit: upstream changes often and has
+  # one author. The pin is upstream's 7cecbc4 plus one fix, which loads the ISO 15693 RF
+  # configuration before a write. Without it, a write from an API action never reaches the
+  # tag. Upstream's next commit, 4933f76, needs helpers that ESPHome 2026.11 doesn't have.
   - source:
       type: git
-      url: https://github.com/randybb/esphome-components
-      ref: 7cecbc4663cbe6b04fca64e0f79f575a4f6d9056
+      url: https://github.com/ross/esphome-components
+      ref: 6655b0aef9b764ca81cfcc1e68bc114ae4671ffc
     components: [pn5180, openprinttag]
   - source:
       type: local

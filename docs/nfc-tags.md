@@ -353,6 +353,13 @@ which ESPHome 2026.11.2 doesn't have, so they don't compile on it. Between
 `7cecbc4` and `fcdc3c0` only the reader's `pn5180.cpp` and `pn5180.h`
 differ, in helper substitutions, and nothing in `openprinttag`.
 
+The pin is to a fork, `ross/esphome-components`, at `6655b0a`: upstream's
+`7cecbc4` plus one fix. Upstream's `write()` sends its frames in the RF
+configuration that's loaded, and each poll ends with the ISO 14443A one
+loaded, so a write from an API action never reached the tag. The fix
+loads the ISO 15693 configuration first. When upstream has the fix and
+builds on a released ESPHome, pin upstream again.
+
 The `pn5180` component gives a tag's memory only to C++ listeners, and
 its `openprinttag` component passes on only the decoded record. The local
 component is a small listener. It keeps the memory of the tag on the
