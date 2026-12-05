@@ -510,7 +510,8 @@ with a tag, and they share workstream 5's deadline.
 ### What has run
 
 Workstreams 1, 2, and 3 are done. Workstream 3, the codec, needed no
-hardware. These ran on 2026-12-05, with the fork's fix. The reads and writes went through the station client and
+hardware, and its tests are its record. For workstreams 1 and 2, these
+ran on hardware on 2026-12-05, with the fork's fix. The reads and writes went through the station client and
 `script/tag-station`:
 
 - A blank ICODE SLIX2 tag read as 8 zero bytes. The copy of the factory
@@ -549,8 +550,9 @@ at the version named:
 
 - **The bridge**, at `1f4d51d`.
 - **The firmware's tag code**, at `7d9a6f1` on the upstream main branch.
-  The printer's branch is based on `7d8bf6858`, and the two don't differ
-  under the tag code.
+  The printer's branch is based on `7d8bf6858`. GitHub's comparison of
+  those two upstream commits shows no change under the tag code. The
+  printer's branch itself wasn't compared.
 - **The OpenPrintTag specification**, at `9794821`: the data format, the
   UUID derivation, and the reader's 75 mm antenna and 1 W. The expected
   values of its worked UUID example are in
@@ -576,6 +578,10 @@ at the version named:
 
 These are inferred or untested:
 
+- No image the codec encoded has been on a tag, at a printer, or in the
+  Prusa app. Spoolman's decoder has read its images, and the one tag the
+  app has read was a copy of the factory image. Workstream 5 is the
+  check.
 - What size byte the Prusa app writes isn't known. The factory tag's is
   `0x27`.
 - That block 79 is a counter comes from another project's notes. The

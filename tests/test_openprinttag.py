@@ -11,6 +11,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+import yaml
 
 from spoolman_prusalink import openprinttag as opt
 from spoolman_prusalink import tagstation
@@ -19,8 +20,8 @@ from spoolman_prusalink.openprinttag import TagError
 FIXTURES = Path(__file__).parent / "fixtures"
 OPT = FIXTURES / "openprinttag"
 
-# The UID in the specification's worked example, 01_info.yaml's tag_uid. The firmware's
-# stub reports the same chip LSB first.
+# The UID in the specification's worked example: `tag_uid` in 01_input.yaml, whose UUIDs
+# are in 01_info.yaml. The firmware's stub reports the same chip LSB first.
 EXAMPLE_UID = "E0-04-01-08-66-2F-6F-BC"
 STUB_UID_LSB_FIRST = bytes([0xBC, 0x6F, 0x2F, 0x66, 0x08, 0x01, 0x04, 0xE0])
 
@@ -395,7 +396,6 @@ def test_decodes_any_cbor_form_and_keeps_unknown_keys():
         (b"\xe1\x40\x27\x01\x03\x10\x00", "runs past the image"),
         (b"\xe1\x40\x27\x01\x03\x00\xfe", "no application/vnd.openprinttag record"),
         (b"\xe1\x40\x27\x01\x03\x04\x51\x01\x00U\xfe", "no application/vnd.openprinttag"),
-        (b"\xe1\x40\x27\x01\x03\x05\xb2\x01\x00Ux\xfe", "is chunked"),
         (b"\xe1\x40\x27\x01\x03\x03\x02\x01\x00\xfe", "is cut off"),
         (b"\xe1\x40\x27\x01\x03\x05\x52\x01\x09Ux\xfe", "runs past the message"),
     ],
@@ -411,6 +411,8 @@ def test_refuses_damaged_framing(image, message):
         (b"\x00\xa1\x08\x00", "meta region isn't a CBOR map"),
         (b"\xa1\x02\x61x\xa1\x08\x00", "meta key 2 is 'x'"),
         (b"\xa1\x02\xf5\xa1\x08\x00", "meta key 2 is True"),
+        (b"\xa1\x00\xf6\xa1\x08\x00", "meta key 0 is None"),
+        (b"\xa1\x01\x02\xa1\x08\x00", "the main region ends inside a CBOR item"),
         (b"\xa1\x02\x19\x01\x00\xa1\x08\x00", r"aux region \(offset 256, size 0\) is outside"),
         (b"\xa1\x00\x18\x20\xa1\x08\x00", r"main region \(offset 32, size 0\) .* 7-byte"),
         (b"\xa2\x00\x05\x01\x10\xa1\x08\x00", r"main region \(offset 5, size 16\)"),
@@ -484,6 +486,92 @@ def test_an_invalid_stored_instance_uuid_is_derived_instead():
     tag = opt.decode(with_main(b"\xa2\x00\x41x\x08\x00"))
     assert tag.invalid_main == {"instance_uuid": b"x"}
     assert opt.instance_uuid(tag, EXAMPLE_UID) == UUID("bf63e92d-9ca5-53d7-9fab-ffdd0240c585")
+
+
+def test_refuses_a_null_main_offset():
+    """The review's image: meta {0: null}."""
+    image = bytes.fromhex(
+        "e1402701034ed21c2f6170706c69636174696f6e2f766e642e6f70656e7072696e74746167a100f6bf0800ff"
+    )
+    with pytest.raises(TagError, match="meta key 0 is None"):
+        opt.decode(image + bytes(40) + b"\xfe")
+
+
+@pytest.mark.parametrize("meta", [b"\xa1\xf4\x04", b"\xa1\xf4\xf6", b"\xa1\xf9\x00\x00\x04"])
+def test_meta_keys_that_are_not_integers_are_ignored(meta):
+    """false and 0.0 aren't key 0, though Python's dict would match them."""
+    tag = opt.decode(opt_image(meta + b"\xa1\x08\x00"))
+    assert tag.main == {"material_class": "FFF"}
+    assert tag.aux_offset is None
+
+
+def test_a_bool_key_is_not_a_field():
+    tag = opt.decode(with_main(b"\xa2\xf5\x61x\x08\x00"))  # true is not key 1
+    assert tag.main == {"material_class": "FFF"}
+    assert (tag.unknown_main, tag.invalid_main) == ({True: "x"}, {})
+
+
+def test_a_whole_float_decodes_as_an_int():
+    tag = opt.decode(with_main(b"\xa2\x08\x00\x18\x1d\xf9\x3c\x00"))  # density 1.0
+    assert tag.main["density"] == 1
+    assert type(tag.main["density"]) is int
+    assert opt.encode(tag.main)[46:53] == bytes.fromhex("bf0800181d01ff")
+
+
+@pytest.mark.parametrize(
+    ("entry", "field", "raw"),
+    [
+        (b"\x13\x42ab", "primary_color", b"ab"),
+        (b"\x13\x45abcde", "primary_color", b"abcde"),
+        (b"\x18\x3b\x82\x01\x02", "primary_color_lab", [1, 2]),
+        (b"\x18\x3b\x84\x01\x02\x03\x04", "primary_color_lab", [1, 2, 3, 4]),
+    ],
+)
+def test_keeps_a_color_of_the_wrong_size_apart(entry, field, raw):
+    tag = opt.decode(with_main(b"\xa2\x08\x00" + entry))
+    assert tag.main == {"material_class": "FFF"}
+    assert tag.invalid_main == {field: raw}
+    opt.encode(tag.main)
+
+
+def test_skips_a_chunked_record_before_the_openprinttag_record():
+    chunks = b"\xb5\x00\x01x" + b"\x16\x00\x01y"  # TNF 5 chunked, then its last chunk
+    tag = opt.decode(opt_image(b"\xa0\xa1\x08\x00", before=chunks))
+    assert tag.main == {"material_class": "FFF"}
+
+
+def test_refuses_a_chunked_openprinttag_record():
+    image = bytearray(opt_image(b"\xa0\xa1\x08\x00"))
+    image[8] |= 0x20
+    with pytest.raises(TagError, match="the OpenPrintTag record at byte 8 is chunked"):
+        opt.decode(bytes(image))
+
+
+def test_takes_the_openprinttag_type_only_with_tnf_2():
+    other = bytes([0x14, len(opt.MIME_TYPE), 1]) + opt.MIME_TYPE + b"\x00"  # TNF 4
+    tag = opt.decode(opt_image(b"\xa0\xa1\x08\x01", before=other))
+    assert tag.main == {"material_class": "SLA"}
+
+
+@pytest.mark.parametrize(
+    ("name", "size"),
+    [(f"{n:02}_data.bin", 312) for n in range(1, 6)]
+    + [("sample_tag.bin", 304), ("firmware_stub.bin", 304), ("firmware_regression_1.bin", 312)],
+)
+def test_every_decoded_fixture_encodes(name, size):
+    """Their differences from the encoder's output are layout and the 05 double, none a
+    value the encoder refuses."""
+    tag = opt.decode(fixture(name))
+    assert (tag.invalid_main, tag.invalid_aux) == ({}, {})
+    image = opt.encode(
+        tag.main,
+        tag.aux,
+        size=size,
+        uri=tag.uri,
+        unknown_main=tag.unknown_main,
+        unknown_aux=tag.unknown_aux,
+    )
+    assert opt.decode(image).main == tag.main
 
 
 # Encoding
@@ -570,7 +658,7 @@ def test_encodes_unknown_keys_of_any_kind():
 
 def test_encodes_a_long_uri():
     uri = "https://example.com/" + "a" * 260
-    tag = opt.decode(opt.encode({"material_class": "FFF"}, uri=uri, size=1024))
+    tag = opt.decode(opt.encode({"material_class": "FFF"}, uri=uri, size=640))
     assert tag.uri == uri
 
 
@@ -597,7 +685,9 @@ def test_uri_uses_the_longest_prefix(uri, code):
         (-0.0, "00"),
         (1000, "1903e8"),
         (-5, "24"),
-        (2**63, "1b8000000000000000"),
+        (2**53, "1b0020000000000000"),
+        (-(2**53), "3b001fffffffffffff"),
+        (float(2**53), "1b0020000000000000"),
     ],
 )
 def test_encodes_numbers_as_the_reference_does(value, encoded):
@@ -607,7 +697,7 @@ def test_encodes_numbers_as_the_reference_does(value, encoded):
 
 
 @pytest.mark.parametrize(
-    "value", [0.1, 1 / 3, math.pi, 1e-7, 123456.789, -1e30, 3.4e38, 65519.9, 0.0005]
+    "value", [0.1, 1 / 3, math.pi, 1e-7, 123456.789, -12345678.9, 65519.9, 0.0005, 9e15]
 )
 def test_never_writes_a_double(value):
     main = {
@@ -633,14 +723,15 @@ def test_never_writes_a_double(value):
         ({"material_class": "FFF", "density": False}, "takes a number, not bool"),
         ({"material_class": "FFF", "density": math.nan}, "not a finite number"),
         ({"material_class": "FFF", "density": math.inf}, "not a finite number"),
-        ({"material_class": "FFF", "density": 1e39}, "too large for a single"),
-        ({"material_class": "FFF", "gtin": 2**64}, "too large for a CBOR integer"),
+        ({"material_class": "FFF", "density": 1e39}, r"beyond the ±2\*\*53"),
+        ({"material_class": "FFF", "gtin": 2**64}, "outside 0 to"),
         ({"material_class": "FFF", "brand_name": b"Prusament"}, "takes a str, not bytes"),
         ({"material_class": "FFF", "brand_name": "P" * 32}, "32 bytes in UTF-8, over its 31"),
         ({"material_class": "FFF", "country_of_origin": "éé"}, "4 bytes in UTF-8, over its 2"),
         ({"material_class": "FFF", "primary_color": "3d3e3d"}, "takes 3 or 4 bytes"),
         ({"material_class": "FFF", "primary_color": b"\x01\x02"}, "takes 3 or 4 bytes"),
         ({"material_class": "FFF", "primary_color": b"12345"}, "takes 3 or 4 bytes"),
+        ({"material_class": "FFF", "primary_color": [61, 62, 61]}, "takes 3 or 4 bytes"),
         ({"material_class": "FFF", "instance_uuid": str(UUID(int=1))}, "takes a uuid.UUID"),
         ({"material_class": "FFF", "instance_uuid": UUID(int=1).bytes}, "takes a uuid.UUID"),
         ({"material_class": "FDM"}, "material_class' has no item 'FDM'"),
@@ -693,7 +784,10 @@ def test_refuses_bad_aux_fields(aux, message):
         ({"size": 0}, "size of 0 bytes"),
         ({"size": 64}, "leaves a payload of 26 bytes"),
         ({"aux_size": 15}, "aux region of 15 bytes is under 16"),
-        ({"aux_size": 300}, "main region needs 4 bytes and has -38"),
+        ({"aux_size": 300}, "no room for a main region beside an aux region of 300 bytes"),
+        ({"size": 72}, "72-byte tag's 34-byte payload has no room for a main region"),
+        ({"uri": "https://" + "a" * 300}, "leaves a payload of -"),
+        ({"unknown_main": {99: 2**64}}, "too large for a CBOR integer"),
     ],
 )
 def test_refuses_images_it_cannot_lay_out(kwargs, message):
@@ -707,15 +801,114 @@ def test_refuses_a_main_region_that_does_not_fit():
         opt.encode(main, size=104, aux_size=16)
 
 
+def test_enum_arrays_take_their_most_items():
+    main = {"material_class": "FFF", "tags": ["matte"] * 16, "certifications": ["ul_2818"] * 8}
+    assert opt.decode(opt.encode(main)).main == main
+
+
+def test_a_main_region_can_be_full():
+    main = {"material_class": "FFF", "material_name": "x" * 36}
+    assert opt.decode(opt.encode(main, size=104, aux_size=16)).main == main
+    main["material_name"] += "x"
+    with pytest.raises(TagError, match="main region needs 44 bytes and has 43"):
+        opt.encode(main, size=104, aux_size=16)
+
+
+def test_an_aux_region_can_be_full():
+    aux = {"workgroup": "a" * 8, "storage_location": "b" * 5}
+    assert opt.decode(opt.encode({"material_class": "FFF"}, aux, aux_size=16)).aux == aux
+    aux["storage_location"] += "b"
+    with pytest.raises(TagError, match="aux region needs 20 bytes and has 19"):
+        opt.encode({"material_class": "FFF"}, aux, aux_size=16)
+
+
+def test_a_payload_of_32_bytes_is_enough():
+    image = opt.encode({"material_class": "FFF"}, size=80, aux_size=16, uri="x:aaa")
+    payload_start = image.index(opt.MIME_TYPE) + len(opt.MIME_TYPE)
+    assert image[payload_start - len(opt.MIME_TYPE) - 1] == 32  # the record's length
+    assert len(image) - 1 - payload_start == 32
+    assert opt.decode(image).main == {"material_class": "FFF"}
+    with pytest.raises(TagError, match="leaves a payload of 31 bytes"):
+        opt.encode({"material_class": "FFF"}, size=80, aux_size=16, uri="x:aaaa")
+
+
+def test_a_payload_pushed_under_256_by_the_long_head_keeps_it():
+    """At 296 bytes the payload is 256 with a short head, and 253 with the long one."""
+    image = opt.encode(STATION_MAIN, STATION_AUX, size=296)
+    assert image[8:14] == bytes([0xC2, len(opt.MIME_TYPE), 0, 0, 0, 253])
+    tag = opt.decode(image)
+    assert (tag.main, tag.aux, tag.size) == (STATION_MAIN, STATION_AUX, 296)
+
+
 def test_refuses_an_aux_region_that_does_not_fit():
     aux = {"workgroup": "a" * 8, "storage_location": "b" * 8}
     with pytest.raises(TagError, match="aux region needs 22 bytes and has 19"):
         opt.encode({"material_class": "FFF"}, aux, aux_size=16)
 
 
-def test_writes_the_largest_cbor_integer_without_a_tag():
-    image = opt.encode({"material_class": "FFF", "gtin": 2**64 - 1})
-    assert opt.decode(image).main["gtin"] == 2**64 - 1
+@pytest.mark.parametrize("size", range(8, 40, 8))
+def test_refuses_a_tag_too_small_for_a_payload(size):
+    with pytest.raises(TagError, match=f"a {size}-byte tag leaves a payload of"):
+        opt.encode({"material_class": "FFF"}, size=size)
+
+
+# The ranges Spoolman 0.27.1 and the firmware read, with the last value accepted and the
+# first refused on each side.
+RANGES = [
+    ("gtin", 0, 2**63 - 1),
+    ("manufactured_date", 0, 2**63 - 1),
+    ("min_print_temperature", -(2**31), 2**31 - 1),
+    ("container_width", -(2**31), 2**31 - 1),
+]
+
+
+@pytest.mark.parametrize(("name", "low", "high"), RANGES)
+def test_int_fields_take_their_range(name, low, high):
+    for value in (low, high):
+        assert opt.decode(opt.encode({"material_class": "FFF", name: value})).main[name] == value
+    for value in (low - 1, high + 1):
+        with pytest.raises(TagError, match=f"field '{name}' is {value}, outside {low} to {high}"):
+            opt.encode({"material_class": "FFF", name: value})
+
+
+@pytest.mark.parametrize("value", [2**53, -(2**53), float(2**53), float(-(2**53))])
+def test_number_fields_take_whole_values_up_to_2_53(value):
+    tag = opt.decode(opt.encode({"material_class": "FFF", "density": value}))
+    assert tag.main["density"] == value
+
+
+@pytest.mark.parametrize("value", [2**53 + 1, -(2**53) - 1, float(2**53 + 2), 1e300])
+def test_number_fields_refuse_whole_values_beyond_2_53(value):
+    with pytest.raises(TagError, match=r"'density' is .*, beyond the ±2\*\*53"):
+        opt.encode({"material_class": "FFF", "density": value})
+
+
+def test_enum_items_go_up_to_65535():
+    main = {"material_class": "FFF", "material_type": 65535, "tags": [65535]}
+    assert opt.decode(opt.encode(main)).main == main
+    with pytest.raises(TagError, match="'material_type' has no item 65536"):
+        opt.encode({"material_class": "FFF", "material_type": 65536})
+    with pytest.raises(TagError, match="'tags' has no item 65536"):
+        opt.encode({"material_class": "FFF", "tags": [65536]})
+
+
+def test_a_main_region_goes_up_to_512_bytes():
+    image = opt.encode({"material_class": "FFF"}, size=592, aux_size=20, uri="x:aa")
+    tag = opt.decode(image)
+    payload_start = image.index(opt.MIME_TYPE) + len(opt.MIME_TYPE)
+    meta = image[payload_start : payload_start + 5]
+    assert meta == b"\xa1\x02\x19\x02\x05"  # aux at payload byte 517
+    assert tag.aux_offset - payload_start - len(meta) == 512
+    with pytest.raises(TagError, match="the main region would be 513 bytes, over 512"):
+        opt.encode({"material_class": "FFF"}, size=584, aux_size=20)
+
+
+def test_an_aux_region_goes_up_to_512_bytes():
+    """The terminator is the image's last byte and the aux region starts on a block, so its
+    size is 3 more than a multiple of 4: 511 is the largest, and 515 the next."""
+    assert opt.decode(opt.encode({"material_class": "FFF"}, size=600, aux_size=508)).aux_size == 511
+    with pytest.raises(TagError, match="the aux region would be 515 bytes, over 512"):
+        opt.encode({"material_class": "FFF"}, size=600, aux_size=512)
 
 
 # UUIDs
@@ -792,3 +985,47 @@ def test_tables_have_unique_keys_and_names():
     assert [f.name for f in opt.MAIN_FIELDS if f.required] == ["material_class"]
     assert {f.name for f in opt.MAIN_FIELDS if f.type in ("enum", "enum_array")} == set(opt.ENUMS)
     assert opt.URI_PREFIXES[0x04] == "https://" and len(opt.URI_PREFIXES) == 0x24
+
+
+SPEC = OPT / "spec"
+
+
+def spec_yaml(name: str) -> list[dict]:
+    return yaml.safe_load((SPEC / name).read_text(encoding="utf-8"))
+
+
+def spec_fields(name: str) -> tuple[dict[int, opt.Field], set[int], dict[str, dict[str, int]]]:
+    """A YAML field list as the codec's tables: the fields by key, the retired keys, and
+    each enum field's items by name."""
+    fields, retired, enums = {}, set(), {}
+    for row in spec_yaml(name):
+        if row.get("deprecated"):
+            retired.add(row["key"])
+            continue
+        required = row.get("required", False)
+        fields[row["key"]] = opt.Field(
+            row["key"],
+            row["name"],
+            row["type"],
+            max_length=row.get("max_length"),
+            required=required is True,
+            recommended=required == "recommended",
+        )
+        if "items_file" in row:
+            name_field = row.get("name_field", "name")
+            items = spec_yaml(row["items_file"])
+            enums[row["name"]] = {
+                str(item[name_field]): item["key"] for item in items if not item.get("deprecated")
+            }
+    return fields, retired, enums
+
+
+def test_tables_match_the_specification():
+    """Every entry of the copied tables, against the YAML they were copied from."""
+    main, retired, enums = spec_fields("main_fields.yaml")
+    assert {f.key: f for f in opt.MAIN_FIELDS} == main
+    assert retired == opt.RETIRED_MAIN_KEYS
+    assert enums == opt.ENUMS
+    aux, aux_retired, aux_enums = spec_fields("aux_fields.yaml")
+    assert {f.key: f for f in opt.AUX_FIELDS} == aux
+    assert (aux_retired, aux_enums) == (set(), {})

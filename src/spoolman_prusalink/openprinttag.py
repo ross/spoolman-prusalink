@@ -41,6 +41,13 @@ DEFAULT_AUX_SIZE = 32
 MIN_PAYLOAD = 32
 # The printer writes `consumed_weight` to the aux region, which needs room to grow.
 MIN_AUX_SIZE = 16
+# The specification's largest region, and the size of the firmware's region buffer.
+MAX_REGION = 512
+# The ranges the encoder writes: what the firmware and Spoolman 0.27.1's decoder read.
+INT_RANGE = (-(2**31), 2**31 - 1)  # an int field, read as an int32
+UINT63_RANGE = (0, 2**63 - 1)  # the GTIN and the timestamps
+MAX_WHOLE_NUMBER = 2**53  # the largest whole value a number field carries exactly
+MAX_ENUM_ITEM = 0xFFFF
 
 
 class TagError(ValueError):
@@ -348,7 +355,7 @@ class Tag:
     unknown_aux: dict[Any, Any] = field(default_factory=dict)
     invalid_main: dict[str, Any] = field(default_factory=dict)
     invalid_aux: dict[str, Any] = field(default_factory=dict)
-    # The URI of an NDEF URI record in the message, if there is one.
+    # The URI of an NDEF URI record before the OpenPrintTag record, if there is one.
     uri: str | None = None
     # The tag size in bytes that the capability container claims.
     size: int = 0
@@ -426,8 +433,6 @@ def _records(message: bytes, offset: int) -> tuple[bytes, int, str | None]:
     while pos < len(message):
         start = pos
         header = message[pos]
-        if header & 0x20:
-            raise TagError(f"the NDEF record at byte {offset + start} is chunked")
         long_length = not header & 0x10
         has_id = bool(header & 0x08)
         head = 2 + (4 if long_length else 1) + has_id
@@ -448,6 +453,9 @@ def _records(message: bytes, offset: int) -> tuple[bytes, int, str | None]:
             raise TagError(f"the NDEF record at byte {offset + start} runs past the message")
         tnf = header & 0x07
         if tnf == 0x02 and record_type == MIME_TYPE:
+            # The firmware skips another chunked record, but not a chunked OpenPrintTag.
+            if header & 0x20:
+                raise TagError(f"the OpenPrintTag record at byte {offset + start} is chunked")
             return payload, offset + pos - length, uri
         if tnf == 0x01 and record_type == b"U" and payload:
             prefix = URI_PREFIXES[payload[0]] if payload[0] < len(URI_PREFIXES) else ""
@@ -463,12 +471,16 @@ def _regions(payload: bytes) -> dict[str, tuple[int, int]]:
     meta = _loads(payload[:meta_end], "the meta region")
     if not isinstance(meta, dict):
         raise TagError("the meta region isn't a CBOR map")
-    for key in (0, 1, 2, 3):
-        value = meta.get(key)
-        if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
-            raise TagError(f"meta key {key} is {value!r}, not an offset or a size")
-    main_offset = meta.get(0, meta_end)
-    aux_offset = meta.get(2)
+    # Only integer keys count: CBOR's false and 0.0 aren't key 0, though Python's dict
+    # lookup would match them.
+    values: dict[int, int] = {}
+    for key, value in meta.items():
+        if type(key) is int and key in (0, 1, 2, 3):
+            if not _is_int(value):
+                raise TagError(f"meta key {key} is {value!r}, not an offset or a size")
+            values[key] = value
+    main_offset = values.get(0, meta_end)
+    aux_offset = values.get(2)
     stops = sorted({main_offset, len(payload), aux_offset} - {None})
 
     def region(name: str, offset: int, size: int | None) -> tuple[int, int]:
@@ -481,9 +493,9 @@ def _regions(payload: bytes) -> dict[str, tuple[int, int]]:
             )
         return offset, offset + size
 
-    regions = {"main": region("main", main_offset, meta.get(1))}
+    regions = {"main": region("main", main_offset, values.get(1))}
     if aux_offset is not None:
-        regions["aux"] = region("aux", aux_offset, meta.get(3))
+        regions["aux"] = region("aux", aux_offset, values.get(3))
     return regions
 
 
@@ -581,13 +593,13 @@ def _read_value(f: Field, value: Any) -> Any:
         return _round(value)
     if kind == "string" and isinstance(value, str):
         return value
-    if kind == "color_rgba" and isinstance(value, bytes):
+    if kind == "color_rgba" and isinstance(value, bytes) and len(value) in (3, 4):
         return value
     if kind == "enum" and _is_int(value):
         return _ENUM_NAMES[f.name].get(value, value)
     if kind == "enum_array" and isinstance(value, list) and all(map(_is_int, value)):
         return [_ENUM_NAMES[f.name].get(v, v) for v in value]
-    if kind == "color_lab" and isinstance(value, list) and all(map(_is_number, value)):
+    if kind == "color_lab" and _is_lab(value):
         return [_round(v) for v in value]
     return _INVALID
 
@@ -598,6 +610,10 @@ def _is_int(value: Any) -> bool:
 
 def _is_number(value: Any) -> bool:
     return _is_int(value) or isinstance(value, float)
+
+
+def _is_lab(value: Any) -> bool:
+    return isinstance(value, list) and len(value) == 3 and all(map(_is_number, value))
 
 
 def _round(value: int | float) -> int | float:
@@ -621,11 +637,12 @@ def encode(
 ) -> bytes:
     """Encode fields to a tag image of `size` bytes, as the reference utilities lay it out.
 
-    The aux region gets `aux_size` bytes, less up to 3 so that it starts on a 4-byte block,
+    The aux region gets `aux_size` bytes, plus up to 3 so that it starts on a 4-byte block,
     and always exists: the printer writes `consumed_weight` there. A `uri` adds an NDEF URI
     record before the OpenPrintTag record. `unknown_main` and `unknown_aux` carry keys the
     tables don't know, such as a decoded tag's, by key; a key must be an unsigned integer.
-    Raises TagError for anything it refuses, naming the field.
+    Raises TagError for anything it refuses: a value of the wrong type, size or range,
+    naming the field, no `material_class`, or an image that can't hold the fields.
     """
     if "material_class" not in main:
         raise TagError("the main region needs material_class")
@@ -649,13 +666,13 @@ def encode(
     records = _uri_record(uri) if uri is not None else b""
     flags = 0x40 | 0x02 | (0x00 if records else 0x80)  # ME, TNF 2, and MB if it's first
     payload_size = message_length - len(records) - 3 - len(MIME_TYPE)
+    if payload_size < MIN_PAYLOAD:
+        raise TagError(f"a {size}-byte tag leaves a payload of {payload_size} bytes")
     if payload_size > 0xFF:
         payload_size -= 3
         record_head = bytes([flags, len(MIME_TYPE)]) + payload_size.to_bytes(4, "big")
     else:
         record_head = bytes([flags | 0x10, len(MIME_TYPE), payload_size])
-    if payload_size < MIN_PAYLOAD:
-        raise TagError(f"a {size}-byte tag leaves a payload of {payload_size} bytes")
     payload_start = 4 + len(tlv) + len(records) + len(record_head) + len(MIME_TYPE)
 
     # The aux region starts on a block boundary of the whole image, not of the payload.
@@ -663,9 +680,17 @@ def encode(
     aux_offset -= (payload_start + aux_offset) % 4
     meta = b"\xa1\x02" + cbor2.dumps(aux_offset)
     main_room = aux_offset - len(meta)
+    aux_room = payload_size - aux_offset
+    if main_room <= 0:
+        raise TagError(
+            f"a {size}-byte tag's {payload_size}-byte payload has no room for a main region "
+            f"beside an aux region of {aux_size} bytes"
+        )
+    for name, room in (("main", main_room), ("aux", aux_room)):
+        if room > MAX_REGION:
+            raise TagError(f"the {name} region would be {room} bytes, over {MAX_REGION}")
     if len(main_map) > main_room:
         raise TagError(f"the main region needs {len(main_map)} bytes and has {main_room}")
-    aux_room = payload_size - aux_offset
     if len(aux_map) > aux_room:
         raise TagError(f"the aux region needs {len(aux_map)} bytes and has {aux_room}")
     payload = (meta + main_map).ljust(aux_offset, b"\0") + aux_map.ljust(aux_room, b"\0")
@@ -719,6 +744,9 @@ def _field_value(f: Field, value: Any, region: str) -> bytes:
     if kind in ("int", "timestamp"):
         if not _is_int(value):
             raise TagError(f"{where} takes an int, not {type(value).__name__}")
+        low, high = UINT63_RANGE if kind == "timestamp" or f.name == "gtin" else INT_RANGE
+        if not low <= value <= high:
+            raise TagError(f"{where} is {value}, outside {low} to {high}")
         return _int(value)
     if kind == "number":
         return _number(value, where)
@@ -745,7 +773,7 @@ def _field_value(f: Field, value: Any, region: str) -> bytes:
 
 def _enum_item(f: Field, value: Any, where: str) -> int:
     """An enum item's number. A number passes as it is, for an item the table lacks."""
-    if _is_int(value) and value >= 0:
+    if _is_int(value) and 0 <= value <= MAX_ENUM_ITEM:
         return value
     items = ENUMS[f.name]
     if isinstance(value, str) and value in items:
@@ -759,11 +787,12 @@ def _number(value: Any, where: str) -> bytes:
     it's within 0.001 of the value, and a single otherwise."""
     if not _is_number(value):
         raise TagError(f"{where} takes a number, not {type(value).__name__}")
-    if isinstance(value, int):
-        return _int(value)
-    if not math.isfinite(value):
+    if isinstance(value, float) and not math.isfinite(value):
         raise TagError(f"{where} is {value}, not a finite number")
-    if value.is_integer() and abs(value) < 2**64:
+    # Every float this large is whole, so the check also bounds the floats.
+    if abs(value) > MAX_WHOLE_NUMBER:
+        raise TagError(f"{where} is {value}, beyond the ±2**53 a number field holds")
+    if isinstance(value, int) or value.is_integer():
         return _int(int(value))
     try:
         half = struct.pack(">e", value)
@@ -771,10 +800,7 @@ def _number(value: Any, where: str) -> bytes:
             return b"\xf9" + half
     except OverflowError:
         pass
-    try:
-        return b"\xfa" + struct.pack(">f", value)
-    except OverflowError:
-        raise TagError(f"{where} is {value}, too large for a single-precision float") from None
+    return b"\xfa" + struct.pack(">f", value)
 
 
 def _int(value: int) -> bytes:

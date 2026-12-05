@@ -89,14 +89,14 @@ def spoolman_view(main: dict[str, Any], aux: dict[str, Any], instance: uuid.UUID
 
 
 def test_m8_spoolman_reads_an_encoded_tag(spoolman_url):
-    """A tag as the station writes it: Spoolman reads the fields the codec was given."""
+    """A tag as the station writes it: each field Spoolman reports is what the codec was given."""
     image = opt.encode(STATION_MAIN, STATION_AUX)
     decoded = scan(spoolman_url, image, UID)
     assert decoded == spoolman_view(STATION_MAIN, STATION_AUX, STATION_MAIN["instance_uuid"])
 
 
 def test_m8_spoolman_reads_the_factory_tag_as_the_codec_does(spoolman_url):
-    """The Prusament factory tag: Spoolman's fields match the codec's, UUID derived alike."""
+    """The factory tag: Spoolman reads it as the codec does, with the same UUID from a given UID."""
     image = FACTORY_TAG.read_bytes()
     tag = opt.decode(image)
     decoded = scan(spoolman_url, image, UID)
