@@ -1,0 +1,476 @@
+# NFC tag station
+
+This is the plan for a tag station: an ESP32 with a PN5180 reader, and a
+Python tool that drives it, to read and write
+[OpenPrintTag](https://openprinttag.org/) NFC tags from Spoolman's spool
+data. The station does three things:
+
+- It writes a blank tag for a spool that's in Spoolman, so a printer with
+  a tag reader knows what's loaded.
+- It reads a tag that came on a spool from the factory and adds the spool
+  to Spoolman.
+- It reads a tag and assigns its spool to a tool, for a printer with no
+  tag reader, such as the INDX.
+
+The plan also adds one bridge change, so that loading a tagged spool on a
+printer with a tag reader assigns the spool
+([workstream 8](#workstreams)).
+
+Draft, 2026-12-04. Nothing here is built, and nothing has run on
+hardware. [What isn't verified](#what-isnt-verified) says where each
+fact comes from and what wasn't tested.
+
+## Decisions for Ross
+
+Each decision blocks the workstreams it names. When a decision is made,
+rewrite its row as the answer and update the workstreams it changes.
+
+| ID | Question | Recommendation | Blocks |
+| --- | --- | --- | --- |
+| D1 | Where does the Python tool live? | In this repository, as its own top-level package next to `simulator/`. The bridge doesn't import it, and the tool reads the UUID field's name from its own setting. It starts as a command-line tool with no server. | Workstreams 3 and 4. |
+| D2 | Does the tool use its own encoder, or the reference utilities from the specification's repository? | Its own, on `cbor2`. The reference utilities aren't packaged, and they depend on numpy, jinja2, and five other libraries. To keep those out of the development and CI environments, generate a few images with the reference utilities once, commit them as fixtures with the script that made them, and test the codec against the fixtures. | Workstream 3. |
+| D3 | What `instance_uuid` does a tag the station writes carry? | The spool's instance UUID from Spoolman, stored in the tag. The tool mints one if the spool has none. The spool then has one identity for a menu load and a tag load. The alternative leaves the field out, and readers derive the UUID from the chip's UID. | Workstreams 3 and 4. |
+| D4 | When the station imports a factory tag, who creates the spool? | Open. Spoolman's scan endpoint creates a spool from a decoded tag with `create: true`. Workstream 4 first checks how that picks or reuses the vendor and filament. If it duplicates them, the tool creates the records itself. | Workstream 4. |
+| D5 | Does the station write-protect the tags it writes? | No. A tag you wrote is a tag you can rewrite when the spool's data changes in Spoolman. | Nothing, if the answer is no. A yes adds a lock action to workstreams 2 and 4. |
+| D6 | How do the tag's consumed weight and Spoolman's used weight meet? | Once in each direction. A write sets the tag's `consumed_weight` from Spoolman's used weight. An import sets the new spool's used weight from the tag's `consumed_weight`. The station doesn't keep the two in step after that. | Workstreams 3 and 4. |
+| D7 | Does the tool register the chip's UID as a Spoolman tag? | Yes, when Spoolman is 0.27.0 or later, and it skips the step on an older Spoolman. Spoolman's own scan flow then finds the spool too. The bridge doesn't use it. | Workstream 4. |
+| D8 | On a printer with no tag reader, how do you choose the tool a scanned spool goes to? | Open. The options are one reader per printer, a prompt in the tool, and a tag for each location. Decide it in workstream 6. | Workstream 6. |
+| D9 | Do the generic parts go upstream to the ESPHome component? | After workstream 2 works on hardware, open an issue upstream that asks whether a pull request is welcome. See [Upstream](#upstream). Each step needs your approval when it comes. | Workstream 7. |
+| D10 | Does the bridge assign a spool to a tool from its tag's UUID? | Answered, 2026-12-04: yes, as workstream 8. Until it's built, assign the spool to the tool's location before you load it. | Workstream 8. |
+| D11 | The bridge writes nothing to an INDX today (BF14). Does the flow for printers with no tag reader target the INDX, or only the MK4 family? | Answered, 2026-12-04: the INDX. Workstream 6 waits on workstream 7 of [bridge-fixes.md](bridge-fixes.md), "Writes to toolchangers", for the write to the printer. | Workstream 6. |
+| D12 | The Core One L has no tag reader fitted. Does it get one? | Answered, 2026-12-04: yes, before the INDX upgrade. Fitting it is a prerequisite of workstream 5 and of workstream 8's live check, and the upgrade is the deadline for both. | Workstreams 5 and 8. |
+| D13 | What does the tool do when a spool in Spoolman lacks a field its tag needs? | It refuses to write and names the field. Spoolman leaves the vendor, the filament's name, its material, and its weight optional, and the material must also fit the printer's name rule: one to seven characters from `a-zA-Z0-9_-`. The alternatives are a prompt and a default value. | Workstream 4. |
+| D14 | If the upstream `pn5180` component fails workstream 2, what replaces it? | Decide then, from what failed. The options are a fix sent upstream, a fork, and a reader component of your own. | Workstream 2, only if it fails. |
+| D15 | Does a tag with the assigned spool's UUID confirm an unconfirmed swap? | Open. Recommended: yes, in workstream 8. Today nothing the printer reports about the loaded filament confirms a swap, because a runout reload keeps the old spool's name, color, and UUID. Without this, a reload of the active spool from its new tag is flagged (S4). The decision includes the signal. The bridge's current test, that it saw the UUID appear, never passes here: the tag carries the UUID the bridge already wrote to the tool, so the reload shows the same UUID as before the unload. The confirmation needs its own signal, such as a reading with no UUID between the unload and the load. The decision also says whether a runout in a print that no poll saw, which looks the same as an idle unload, is an accepted limit. | Workstream 8. |
+| D16 | Can the attach choice replace an instance UUID that a spool already has? | Open. Recommended: yes, after a confirmation. A spool the bridge has written to a printer already has a UUID, and its factory tag can't be rewritten to match. | Workstream 4. |
+
+## Goals and non-goals
+
+The goals:
+
+- A tag the station writes loads on a Core One, Core One Oak, or Core
+  One L as a tag load, the printer tracks usage on it, and the bridge
+  never writes over it. A spool that isn't active, assigned to the
+  tool's Spoolman location and then loaded, is charged with no flag.
+  After workstream 8, the load alone is enough. For the spool that's
+  already active, that depends on D15.
+- A spool with a factory tag gets into Spoolman from one scan, with the
+  identity the printer reports for it.
+- For a printer with no tag reader, a scan at the station assigns the
+  spool to a tool, and the bridge charges that spool and writes the
+  printer.
+- The ESPHome configuration and the wiring are in this repository.
+
+Not in scope:
+
+- **Other bridge changes.** Writing and importing tags need none. The
+  plan adds one bridge change, workstream 8, and depends on one that's
+  planned elsewhere: writes to multi-tool printers (BF14).
+- **Charging from the tag.** The bridge charges from the printer's
+  extrusion counters. The tag's consumed weight is the printer's own
+  record.
+- **Other tag formats.** The station handles OpenPrintTag on ISO 15693
+  tags only.
+- **Home Assistant.** The tool talks to the device directly. The device
+  can also join Home Assistant, but nothing depends on it.
+- **A user interface.** The tool is a command line. A page or a display
+  on the device can come later.
+
+## What exists already
+
+No existing project does what's needed. Two supply parts: the `pn5180`
+ESPHome component is the transport, and Spoolman's decoder checks the
+codec.
+
+| Project | What it offers | Why it isn't enough |
+| --- | --- | --- |
+| [SpoolSense](https://github.com/SpoolSense/spoolsense_scanner) | ESP32 firmware and middleware that read and write several tag formats, with Spoolman sync. | It targets Klipper. It finds a spool by its own `nfc_id` field, and its OpenPrintTag library declares no setter for the tag's `instance_uuid`. |
+| Spoolman 0.27.0 and later | A tag table keyed on the chip's UID, a scan endpoint, and since 0.27.1 an OpenPrintTag decoder. | It only decodes. It never writes a tag, and it doesn't store the instance UUID. |
+| [randybb/esphome-components](https://github.com/randybb/esphome-components) | ESPHome components for the PN5180 and for OpenPrintTag, MIT licensed. The reader reads a tag's whole memory and writes bytes at an offset. | It encodes only the aux region, and it does that in a Home Assistant integration. |
+| [phoenix-opentag](https://github.com/Ricky1966/phoenix-opentag) | The same split as this plan: the host builds the tag image and the ESP32 writes bytes. | It's AGPL, so it's a precedent and not code to copy. |
+
+## Design
+
+The device is a transport. It reports the tag on the reader, returns the
+tag's memory, and writes bytes. The tool does everything that needs to
+know what a tag means.
+
+| Part | Where | What it does |
+| --- | --- | --- |
+| Device | ESP32 with a PN5180, on ESPHome | Reads the chip's UID and the tag's memory. Writes bytes at an offset. |
+| Codec | Python | Decodes a tag image to fields, and encodes fields to a tag image. Derives the UUIDs the way the firmware does. |
+| Tool | Python | Talks to the device with `aioesphomeapi` and to Spoolman over its REST API. Runs the scan, import, write, and assign commands. |
+
+The tool calls the device's ESPHome API actions directly. An action
+returns a response, and an action's arguments fit in one API message of
+up to 32,768 bytes, so a 316-byte image as hex fits.
+
+### Identity
+
+The printer reports a tag's `instance_uuid` field as it's stored. When a
+tag has no such field, the printer derives a version 5 UUID from the
+chip's 8-byte UID, in the namespace
+`31062f81-b5bd-4f86-a5f8-46367e841508`, with the `0xE0` byte first.
+
+The bridge keeps a spool's instance UUID in the spool's extra field,
+which `uuid_field` names and which defaults to `instance_uuid`. It
+compares the UUID the printer reports with the UUID of the spool in the
+tool's location. It doesn't choose the loaded spool by the reported
+UUID. See
+[Loading a tagged spool](#loading-a-tagged-spool).
+
+The tool follows from that:
+
+- **A tag the station writes** carries the spool's instance UUID from
+  Spoolman (D3).
+- **A factory tag** keeps its identity. The tool stores the tag's
+  instance UUID, given or derived, on the spool it creates.
+
+Store the UUID lowercase, hyphenated, and JSON-encoded, so the stored
+value includes the quotation marks. The bridge reads a value that isn't a
+JSON string as no UUID. A JSON string that isn't a hyphenated UUID is
+worse: it never matches the printer, the bridge flags the spool, and the
+bridge can't write that spool to a printer.
+
+The bridge registers the extra field in Spoolman, as a text field named
+"Instance UUID", before it first stores a UUID. It does that only for a
+printer with a tag reader. The tool registers the field the same way
+when Spoolman doesn't have it. The tool needs the field for every
+command, so with no field name set it stops and says so.
+
+On a printer with no tag reader, the bridge neither writes nor compares
+UUIDs. There, the stored UUID serves the station's own lookup, and a
+later load of the spool on a printer with a reader.
+
+### What a tag must carry
+
+A tag that lacks one of these fails in a way that's hard to see, so the
+encoder refuses to build an image without them. The decoder is more
+lenient than the encoder: a factory tag can carry the brand, material,
+and package UUIDs with no names, and the decoder accepts it.
+
+| Field | Why |
+| --- | --- |
+| `brand_name`, and `material_name` or `gtin` | The firmware derives the material and package UUIDs from them when the tag doesn't store those UUIDs. The bridge recognizes a tag load by those UUIDs, not by the instance UUID. Without them the bridge sees a menu load and writes over the tag's values. |
+| `material_type` or `material_abbreviation`, as a name the printer can set | The printer uses it as the filament's name. The printer applies the tag only when it can set the name, and either the name is a preset's or no temperature below is missing. Otherwise the load stops at the tag's detail screen. |
+| `min_print_temperature`, `max_print_temperature`, `min_bed_temperature`, `max_bed_temperature`, and `preheat_temperature` | For a name that isn't a preset's, the load needs them. For every tag, the printer shows and uses the tag's values, not Spoolman's. |
+| `primary_color` | The printer shows the tag's color, not Spoolman's. |
+| `nominal_netto_full_weight` or `actual_netto_full_weight` | Without a full weight the printer can't track usage. It warns and stops tracking. |
+| A full length, or `density` and `filament_diameter` | The printer converts extrusion to grams with the full weight and the full length. With no length it estimates one from the density and diameter, which default to 1.24 g/cm³ and 1.75 mm. A tag with neither counts wrong for a material that isn't close to PLA. |
+| An aux region that's present, well formed, and writable | The printer writes `consumed_weight` there. If it can't, it warns and stops tracking. |
+
+The bridge doesn't write a tool loaded from a tag (Q11), so a change to
+a spool's name, color, or temperatures in Spoolman doesn't reach the
+printer. Write the tag again after such a change.
+
+Q11 has one exception. After a runout, the reload keeps the old spool's
+tag data on the tool, and the bridge writes the new spool over it (P2).
+
+The image has a capability container, an NDEF message with one record of
+type `application/vnd.openprinttag`, and a payload of three CBOR maps:
+meta, main, and aux. On an ICODE SLIX2 tag the image must fit in 316
+bytes, blocks 0 to 78. Block 79 is a counter that can't be written. The
+aux region starts on a block boundary.
+
+### What a scan leads to
+
+The tool looks the tag's instance UUID up among every spool in Spoolman,
+archived spools included. Spoolman leaves archived spools out of a list
+unless asked, and a lookup that misses one imports a duplicate.
+
+| What the scan finds | What the tool does |
+| --- | --- |
+| A tag whose instance UUID is on a spool in Spoolman | Shows the spool. After workstream 6, offers to assign it to a tool's location. |
+| An OpenPrintTag that Spoolman doesn't know | Offers two choices: import it as a new spool, or attach it to a spool that's already in Spoolman. |
+| A blank tag, or a tag that isn't an OpenPrintTag | Offers to write it from a spool you choose. |
+
+The attach choice is for a spool you entered by hand before you scanned
+its factory tag. An import would give that spool a twin, and the bridge
+would then flag every load of it.
+
+Whether attach can replace a UUID that the spool already has is open
+(D16). If it can, what the bridge does depends on the spool:
+
+- If the spool isn't loaded, the bridge has nothing to write.
+- If it's loaded from the menu on a tool the bridge last wrote, the
+  change is an edit (W14). The printer still holds the old UUID, and the
+  bridge writes the tool again when the printer is idle.
+- If it's loaded from its factory tag, the bridge writes nothing (Q11),
+  and the new UUID ends the conflict that Q10 flagged.
+
+### Writing a tag
+
+1. The tool reads the chip's UID and the tag's memory from the device.
+2. It reads the spool, its filament, and its vendor from Spoolman. If a
+   field the tag needs is missing, it stops (D13).
+3. If the spool has no instance UUID, the tool mints one and stores it on
+   the spool, before it writes anything to the tag.
+4. It encodes the image, with `consumed_weight` set from Spoolman's used
+   weight (D6).
+5. It writes the image through the device, then reads the tag back and
+   compares it with the image.
+6. It registers the chip's UID as a Spoolman tag (D7).
+
+The UUID goes on the spool first so that a tag never carries a UUID that
+Spoolman lacks. If a later step fails, run the command again: it finds
+the spool's UUID and writes the same image.
+
+A blank tag takes two writes. The reader sizes its copy of the memory
+from the capability container, so on a blank tag it holds only block 0
+and refuses a write past it. The tool writes the 4-byte capability
+container first, waits for the reader to read the tag again at its new
+size, and then writes the rest.
+
+### Importing a factory tag
+
+1. The tool reads the chip's UID and the tag's memory from the device.
+2. It decodes the image, and derives the instance UUID if the tag stores
+   none.
+3. It creates the spool, with its filament and vendor, from the tag's
+   fields (D4), or takes the spool you chose to attach the tag to. A new
+   spool's used weight is the tag's `consumed_weight` (D6), so a
+   part-used spool arrives with the right remainder.
+4. It stores the instance UUID on the spool, and registers the chip's UID
+   as a Spoolman tag (D7).
+
+The tool writes nothing to a factory tag. Its main region can be
+write-protected, and the specification forbids moving a tag's regions.
+
+### Loading a tagged spool
+
+Today the bridge takes the loaded spool from the tool's Spoolman
+location and from nowhere else. A reported tag UUID confirms or
+contradicts that spool. It doesn't choose one. So until workstream 8,
+the order matters:
+
+1. Assign the spool to the tool's location in Spoolman.
+2. Unload the old filament and load the tagged spool.
+
+In that order the tag matches, the bridge charges the spool, and nothing
+is flagged (S1).
+
+If you load a tagged spool that isn't in the tool's location, the bridge
+treats the load as an unconfirmed swap of the spool that is there, and
+flags a drift that names the tag's spool. A print that starts then
+charges provisionally, with a flag, until you move the spool in Spoolman
+(S4, S5).
+
+A reload of the spool that's already active is also flagged. That's the
+likely first use: you write a tag for the spool on the printer, then
+unload it and load it again from the tag. The unload opens an
+unconfirmed swap, and a matching tag doesn't confirm it, because
+nothing the printer reports about the loaded filament does. The next
+print start closes the swap as "assumed same spool", records a
+provisional charge, and flags the spool (S4). To confirm the spool with
+claims on, which is the default, tick **Claim held usage** on it in
+Spoolman. With claims off, move the usage in Spoolman by hand, as the
+flag says (S5).
+
+Workstream 8 removes the first step. It can't reuse Q10's trust rules:
+they require that no other spool has the tag's UUID and that the active
+spool is certain, and a spool loaded from outside the tool's location
+fails both. The assignment needs its own conditions. The proposal: a tag
+load that the bridge saw appear, that isn't a runout leftover, while a
+swap is unconfirmed or nothing is active. Then, if the tag's UUID is on
+one spool that isn't in the tool's location, the bridge moves that spool
+there.
+
+The workstream designs the rest:
+
+- What happens to the spool that was in the location.
+- How the move meets claims and evictions.
+- A UUID that's on an archived spool, or on two spools.
+- A spool that's in no location.
+- A tag with the assigned spool's own UUID (D15).
+- A tag on a tool with nothing active. The bridge doesn't look at the
+  tag then today.
+- The archived spools, which the spool list the bridge reads each poll
+  leaves out.
+- The scenario rows.
+
+It needs no station hardware, because the simulator already loads tags.
+
+### Printers with no tag reader
+
+The station assigns a scanned spool by moving it to the tool's Spoolman
+location. The bridge then charges that spool and writes the filament to
+the printer, as it does for any spool. How you choose the tool is open
+(D8).
+
+Assign before you load. A spool moved into the location of a tool that's
+already loaded is only staged (S13), and the bridge writes the printer
+at the next unload.
+
+The bridge refuses every write to an INDX today (BF14). On an INDX the
+assignment and the charges are expected to work, but charging on an INDX
+is untested. The write to the printer waits on workstream 7 of
+bridge-fixes.md (D11). The flow works in full on the
+models with no tag reader that the bridge writes to: the MK4, MK4S,
+MK3.9, and MK3.9S.
+
+Only tool 0 of a Core One, Core One Oak, or Core One L reports UUIDs
+today. The firmware has no tag reader on its INDX builds.
+
+On a printer with no tag reader, nothing updates the tag's
+`consumed_weight`. Spoolman stays the record of what's left.
+
+## The device
+
+These files go in the repository:
+
+| Path | What it holds |
+| --- | --- |
+| `esphome/tag-station.yaml` | The device's configuration. Wi-Fi and API keys come from `!secret`, so the file holds nothing private. |
+| `esphome/components/` | A small local ESPHome component, described below. |
+| `esphome/README.md` | The wiring, how to flash the device, and how the tool reaches it. |
+
+The configuration pins the external `pn5180` component to a commit. The
+upstream repository changes often and has one author, so the device
+doesn't follow its main branch. The plan was read at commit `fcdc3c0`.
+
+The `pn5180` component gives a tag's memory only to C++ listeners, and
+its `openprinttag` component passes on only the decoded record. The local
+component is a small listener. It keeps the memory of the tag on the
+reader and offers two API actions: one returns the UID and the memory,
+and one writes bytes at an offset. It's expected to need only the
+reader's public API, and so no fork.
+
+The configuration comes in two stages. The first uses only the upstream
+components, and reports the UID and the decoded fields of a tag. That's
+enough to check the hardware. The second adds the local component and its
+actions.
+
+### Wiring
+
+The table is for an ESP-WROOM-32 development board. The PN5180's pin
+names come from the component's documentation, so check them against the
+labels on your module.
+
+| PN5180 pin | ESP32 pin | Note |
+| --- | --- | --- |
+| 5V | 5V or VIN | Powers the RF driver. The field stays on all the time. |
+| 3.3V | 3V3 | The logic supply. |
+| GND | GND | |
+| SCK | GPIO18 | |
+| MISO | GPIO19 | |
+| MOSI | GPIO23 | |
+| NSS | GPIO5 | The chip select. GPIO5 is a strapping pin, and it's the usual chip select on these boards. |
+| BUSY | GPIO16 | Required. |
+| RST | GPIO17 | Optional, and recommended. |
+| IRQ | GPIO4 | Optional, and recommended. The component waits on it instead of polling. |
+| REQ | Not connected | A high level at reset starts the chip's firmware download mode. |
+| AUX, GPIO | Not connected | |
+
+GPIO16 and GPIO17 are free on a WROOM-32 module. A WROVER module uses
+them for its memory, so move BUSY and RST on such a board.
+
+## Risks
+
+- **The ESPHome component is new.** Its PN5180 and OpenPrintTag work
+  dates from October 2026, it has one author, and it has no issue
+  history to judge its writes by. Workstream 2 tests it before anything
+  is built on it. D14 covers a failure.
+- **A badly formed tag can upset the printer.**
+  [Spoolman issue 1315](https://github.com/Donkie/Spoolman/issues/1315)
+  reports a tag, written by another application, that made a Core One
+  restart with a thermistor error. A tag written by the Prusa app worked.
+  Workstream 5 compares the station's image with one from the Prusa app
+  before the tag goes on a printer.
+- **The INDX upgrade is a deadline.** The Core One L becomes an INDX in a
+  few months, and the INDX firmware has no tag reader. Workstream 5,
+  workstream 8's live check, and the tag traces must finish before the
+  upgrade.
+- **Range.** The specification's reader has a 75 mm antenna and 1 W of
+  RF power. A PN5180 module reaches a few centimeters, so hold the tag
+  against it.
+- **Two usage counters.** The printer adds to the tag's
+  `consumed_weight`, and the bridge charges Spoolman from the extrusion
+  counters. They agree when the tag is written and drift afterward.
+
+## Workstreams
+
+Each workstream ends with something that works without the next one.
+
+| # | Workstream | Waits on | Done when |
+| --- | --- | --- | --- |
+| 1 | Hardware bring-up: the wiring, and the first-stage configuration. | Nothing. | The device reports the UID and the fields of the factory tag on a Prusament spool. |
+| 2 | The local component and its two actions. | Workstream 1. | A script reads the factory tag's memory and saves it as a test fixture. It writes a blank tag in two steps and reads the same bytes back. It also confirms that an image of 316 bytes writes and that block 79 is left alone. |
+| 3 | The codec. | D1, D2, D3, D6. | It decodes the firmware's stub tag, the specification's sample tag, the reference utilities' fixtures (D2), and the factory tag's fixture. It derives the instance UUID in the specification's example from that example's UID. In the integration suite, Spoolman's decoder reads its images to the same fields, which needs Spoolman 0.27.1 or later. |
+| 4 | The tool: scan, import, attach, and write, with the Spoolman updates. | Workstreams 2 and 3. D4, D7, D13, D16. | Each command works against the device and a Spoolman. A write reads the tag back and compares it. The tool skips the Spoolman tag on a Spoolman older than 0.27.0. The unit suite covers the tool with a fake device. The README has a section for the station, and `AGENTS.md` has rows for the new directories. |
+| 5 | Acceptance on the printer. | Workstream 4. A tag reader fitted to the Core One L (D12). | The station's image matches a Prusa app image of the same data in every field the printer reads. The printer reports the instance UUID that the codec derived for the factory tag. A tag the station wrote goes on a spool that isn't the active one. That spool is assigned to the tool's location and then loaded. It loads on the Core One L as a tag load, the printer tracks usage on it, and the bridge charges the spool with no flag. |
+| 6 | Assigning a scanned spool to a tool. | Workstream 4. D8. For an INDX, workstream 7 of bridge-fixes.md (D11). | A scan at the station moves the spool to a tool's location, and after the next load the bridge charges that spool and writes the printer. |
+| 7 | Upstream. | Workstream 2. D9. | The issue is answered, and the local component is removed or kept. |
+| 8 | The bridge assigns a spool from its tag (D10). | D15. Nothing else for the unit and integration suites. Workstream 5's reader for a live check. | Loading a tagged spool that isn't in the tool's location moves it there, with scenario rows, tests in both suites, and the README updated. |
+
+Workstream 5 and workstream 8's live check must finish before the INDX
+upgrade.
+
+Workstreams 3 and 8 need no station hardware, so they can run beside
+workstreams 1 and 2.
+
+A Prusament spool with a factory tag is on hand. It's the first tag the
+device reads, the codec's real sample, and the import command's test.
+The station never writes to it.
+
+Workstream 5 also unblocks the tag traces that
+[printer-behaviors.md](printer-behaviors.md) still lacks: F4's and F24's
+tag rows. They wait for the printer's tag reader (D12) and for a spool
+with a tag, and they share workstream 5's deadline.
+
+## Upstream
+
+The upstream component's design matches this plan: the reader hands over
+memory, and encoding happens off the device. Three generic changes would
+remove the need for the local component:
+
+- A trigger that gives a tag's memory to YAML.
+- A write action that YAML can call.
+- A write to a blank tag that doesn't need the caller's two steps.
+
+The encoder and everything about Spoolman stay here.
+
+Don't open the pull request first. Whether the author takes outside
+changes is unknown, the right interface isn't known until a blank tag has
+been written on hardware, and nothing in this plan waits on a merge.
+
+## What isn't verified
+
+Nothing in this plan was run. These were read in source, at the version
+named:
+
+- **The bridge**, at `1f4d51d`.
+- **The firmware's tag code**, in a checkout at `cac418526`. That branch
+  isn't the one the bridge targets, and the tag reader is expected to be
+  the same code.
+- **The OpenPrintTag specification**, at `9794821`: the data format, the
+  UUID derivation, and the reader's 75 mm antenna and 1 W.
+- **Spoolman**, on its main branch at 2026-11-30: the tag table, the scan
+  endpoint, the decoder, and that the instance UUID isn't stored. The
+  0.27.0 and 0.27.1 boundaries come from Spoolman's wiki and its release
+  tags.
+- **The ESPHome components**, at `fcdc3c0`: the listener interface, the
+  write call, how the reader sizes a tag's memory, and "a few
+  centimeters" of range, which is the component's own claim.
+- **ESPHome and `aioesphomeapi`**, on their main branches: action
+  responses and the 32,768-byte message limit.
+- **SpoolSense**: its OpenPrintTag header and its Spoolman lookup. The
+  header declares no `instance_uuid` setter, and the implementation file
+  wasn't read.
+- **The reference utilities**: their scripts and their dependency list.
+- **Spoolman issue 1315**: the report as its author wrote it. Its cause
+  isn't known.
+
+These are inferred or untested:
+
+- The blank-tag behavior is read from the component's code, not tested.
+- No write has run on a PN5180. The 316-byte limit and block 79 come from
+  another project's notes.
+- That the local component needs no fork, and its size, are estimates.
+- The pin table hasn't been wired.
+- How Spoolman's `create: true` picks the vendor and filament wasn't read
+  (D4).
+- Whether Spoolman rejects a store to an extra field that isn't
+  registered wasn't checked.
+- Charging on an INDX has never run: the README lists it as untested.
+- That the INDX has no tag support in released firmware comes from the
+  firmware's build options and from secondary sources.
