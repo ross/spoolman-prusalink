@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Read or write the tag on the tag station's reader, from this checkout.
+#
+#   script/tag-station read [--save FILE]
+#   script/tag-station write FILE [--overwrite]
+#
+# `read` prints the tag's UID and memory, and `--save` writes the memory to FILE.
+# `write` puts FILE at the start of the tag, and refuses a tag that isn't blank
+# unless you pass `--overwrite`. `--host` picks the station (default
+# tag-station.local). The API encryption key comes from `--key`, else
+# $TAG_STATION_SCRIPT_KEY, else the api_encryption_key line of esphome/secrets.yaml.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+[ -n "${SKIP_BOOTSTRAP:-}" ] || script/bootstrap
+
+exec .venv/bin/python script/tagstation.py "$@"
