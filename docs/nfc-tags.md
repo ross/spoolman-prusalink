@@ -20,8 +20,9 @@ Draft, 2026-12-05. The device is built and its firmware runs. The
 station client has read the Prusament factory tag, and it has written a
 blank tag and read it back. [What has run](#what-has-run) has the
 results, and [`esphome/README.md`](../esphome/README.md#status) has the
-device's status. The codec, the command line, and the bridge's changes
-don't exist yet. [What isn't verified](#what-isnt-verified) says where
+device's status. The codec is written and tested against the
+specification's images, the firmware's, and Spoolman's decoder. The
+command line (workstream 4) and the bridge's changes don't exist yet. [What isn't verified](#what-isnt-verified) says where
 each fact comes from and what wasn't tested.
 
 ## Decisions for Ross
@@ -165,10 +166,13 @@ later load of the spool on a printer with a reader.
 
 ### What a tag must carry
 
-A tag that lacks one of these fails in a way that's hard to see, so the
-encoder refuses to build an image without them. The decoder is more
-lenient than the encoder: a factory tag can carry the brand, material,
-and package UUIDs with no names, and the decoder accepts it.
+A tag that lacks one of these fails in a way that's hard to see, so a
+write refuses a spool that can't supply them (D13). That check is one of
+the Spoolman steps, not the codec's: the codec's encoder refuses a value
+of the wrong type or size and an image with no `material_class`, and it
+encodes any other set of fields. The decoder is more lenient than the
+encoder: a factory tag can carry the brand, material, and package UUIDs
+with no names, and the decoder accepts it.
 
 | Field | Why |
 | --- | --- |
@@ -178,7 +182,7 @@ and package UUIDs with no names, and the decoder accepts it.
 | `primary_color` | The printer shows the tag's color, not Spoolman's. |
 | `nominal_netto_full_weight` or `actual_netto_full_weight` | Without a full weight the printer can't track usage. It warns and stops tracking. |
 | A full length, or `density` and `filament_diameter` | The printer converts extrusion to grams with the full weight and the full length. With no length it estimates one from the density and diameter, which default to 1.24 g/cm³ and 1.75 mm. A tag with neither counts wrong for a material that isn't close to PLA. |
-| An aux region that's present, well formed, and writable | The printer writes `consumed_weight` there. If it can't, it warns and stops tracking. |
+| An aux region that's present, well formed, and writable | The printer writes `consumed_weight` there. If it can't, it warns and stops tracking. A tag with no aux region can make that write fail in a path that looks like a crash: the firmware's usage tracker calls `bsod_unreachable()` when the region is missing. That's read in source, at `7d9a6f1`, and not confirmed on a printer. The encoder always writes an aux region. |
 
 The bridge doesn't write a tool loaded from a tag (Q11), so a change to
 a spool's name, color, or temperatures in Spoolman doesn't reach the
@@ -505,8 +509,9 @@ with a tag, and they share workstream 5's deadline.
 
 ### What has run
 
-Workstreams 1 and 2 are done. These ran on 2026-12-05, with the fork's
-fix. The reads and writes went through the station client and
+Workstreams 1, 2, and 3 are done. Workstream 3, the codec, needed no
+hardware, and its tests are its record. For workstreams 1 and 2, these
+ran on hardware on 2026-12-05, with the fork's fix. The reads and writes went through the station client and
 `script/tag-station`:
 
 - A blank ICODE SLIX2 tag read as 8 zero bytes. The copy of the factory
@@ -544,11 +549,15 @@ The device's firmware and the station client have run, as far as
 at the version named:
 
 - **The bridge**, at `1f4d51d`.
-- **The firmware's tag code**, in a checkout at `cac418526`. That branch
-  isn't the one the bridge targets, and the tag reader is expected to be
-  the same code.
+- **The firmware's tag code**, at `7d9a6f1` on the upstream main branch.
+  The printer's branch is based on `7d8bf6858`. GitHub's comparison of
+  those two upstream commits shows no change under the tag code. The
+  printer's branch itself wasn't compared.
 - **The OpenPrintTag specification**, at `9794821`: the data format, the
-  UUID derivation, and the reader's 75 mm antenna and 1 W.
+  UUID derivation, and the reader's 75 mm antenna and 1 W. The expected
+  values of its worked UUID example are in
+  `tests/encode_decode/01_info.yaml`, and the codec's unit tests derive
+  them.
 - **Spoolman**, on its main branch at 2026-11-30: the tag table, the scan
   endpoint, the decoder, and that the instance UUID isn't stored. The
   0.27.0 and 0.27.1 boundaries come from Spoolman's wiki and its release
@@ -569,6 +578,10 @@ at the version named:
 
 These are inferred or untested:
 
+- No image the codec encoded has been on a tag, at a printer, or in the
+  Prusa app. Spoolman's decoder has read its images, and the one tag the
+  app has read was a copy of the factory image. Workstream 5 is the
+  check.
 - What size byte the Prusa app writes isn't known. The factory tag's is
   `0x27`.
 - That block 79 is a counter comes from another project's notes. The

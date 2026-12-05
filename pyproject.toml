@@ -18,12 +18,17 @@ dev = [
     "ruff>=0.17,<0.18",
     "aiohttp>=3.9",
     "aioesphomeapi>=44.13.2",
+    "cbor2>=5.9",
+    # tests/test_openprinttag.py compares the codec's tables with the specification's YAML.
+    "pyyaml>=6",
 ]
 # The printer simulator in simulator/, a development tool the image doesn't ship.
 sim = ["aiohttp>=3.9"]
-# The tag station client in tagstation.py, which the image doesn't ship until the bridge uses
-# it. 44.13.2 is the first release that keeps a caller's cancellation during connect.
-station = ["aioesphomeapi>=44.13.2"]
+# The tag station client in tagstation.py and the codec in openprinttag.py, which the image
+# doesn't ship until the bridge uses them (D20 in docs/nfc-tags.md). 44.13.2 is the first
+# aioesphomeapi release that keeps a caller's cancellation during connect. 5.9 is the oldest
+# cbor2 that Spoolman allows; the codec's tests passed on it by hand, and CI runs the latest.
+station = ["aioesphomeapi>=44.13.2", "cbor2>=5.9"]
 
 [project.scripts]
 spoolman-prusalink = "spoolman_prusalink.__main__:main"

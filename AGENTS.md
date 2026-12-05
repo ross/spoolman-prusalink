@@ -88,15 +88,30 @@ The decisions are in pure code, and `app.py` does the I/O around them:
 - `printer_sync.py` builds the G-code job that sets the printer's filament. PrusaLink has
   no write endpoint for filament, so the bridge uploads a small `M865` job and runs it as
   a print.
+- `openprinttag.py` is the OpenPrintTag codec: it decodes a tag image to fields, encodes
+  fields to the image the tag station writes, and derives the specification's UUIDs. It
+  needs `cbor2` from the `station` extra, imports nothing else from the bridge, and the
+  poll loop doesn't use it yet. Its decoder accepts the layouts real tags have. Its
+  encoder refuses a value of the wrong type, size, or range, and an image with no
+  `material_class`; whether a tag carries every field a printer needs is the write step's
+  check. Keep the encoder's output byte for byte equal to the reference utilities'. The
+  field tables are copied from the specification at `SPEC_COMMIT`, and
+  `test_tables_match_the_specification` compares them with the specification's YAML in
+  `tests/fixtures/openprinttag/spec/`. To move `SPEC_COMMIT`, replace those YAML files
+  with the new commit's and let that test name the differences. The images the codec is
+  tested against are in `tests/fixtures/openprinttag/`, and `tests/fixtures/README.md`
+  says where each came from.
 
 The clients, `prusalink.py`, `spoolman.py`, and `tagstation.py`, raise the `ServiceError`
 hierarchy in `errors.py`. The PrusaLink client also raises `NoFilamentEndpoint` when the
 firmware has no filament endpoint or no usage counters, and `PrinterBridge.read()` catches
 it separately. `tagstation.py` is the client for the tag station, the NFC reader in
-`esphome/`. It needs the `station` extra, which installs `aioesphomeapi`, and the poll
-loop doesn't use it yet. See `docs/nfc-tags.md`. The rest of the bridge never sees
-`httpx`, `aioesphomeapi`, or parsing errors, and it doesn't catch broader exceptions, so
-an error from the bridge's own code isn't mistaken for a bad answer.
+`esphome/`. It needs the `station` extra, which installs `aioesphomeapi` and `cbor2`, and
+the poll loop doesn't use it yet. See `docs/nfc-tags.md`. The rest of the bridge never
+sees `httpx`, `aioesphomeapi`, or parsing errors, and it doesn't catch broader exceptions,
+so an error from the bridge's own code isn't mistaken for a bad answer. The codec isn't a
+client: it raises its own `TagError`, a `ValueError`, for tag data it can't read or
+mustn't write.
 
 The bridge keeps its state in SQLite through `db.py`: per-tool state, flags, runouts,
 claims, the charge outbox, and the ledger. `state.py` is the same state in memory. The
