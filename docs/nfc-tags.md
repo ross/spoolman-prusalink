@@ -30,7 +30,7 @@ rewrite its row as the answer and update the workstreams it changes.
 
 | ID | Question | Recommendation | Blocks |
 | --- | --- | --- | --- |
-| D1 | Where does the Python tool live? | In this repository, as its own top-level package next to `simulator/`. The bridge doesn't import it, and the tool reads the UUID field's name from its own setting. It starts as a command-line tool with no server. | Workstreams 3 and 4. |
+| D1 | Where does the Python tool live? | Answered, 2026-12-05: in three parts. The codec and the station client are permanent, and they live in the bridge's package, `src/spoolman_prusalink/`, because the bridge is expected to drive tag writing (D19). The command line is a thin developer script over those two modules. | Workstreams 2, 3, and 4. |
 | D2 | Does the tool use its own encoder, or the reference utilities from the specification's repository? | Its own, on `cbor2`. The reference utilities aren't packaged, and they depend on numpy, jinja2, and five other libraries. To keep those out of the development and CI environments, generate a few images with the reference utilities once, commit them as fixtures with the script that made them, and test the codec against the fixtures. | Workstream 3. |
 | D3 | What `instance_uuid` does a tag the station writes carry? | The spool's instance UUID from Spoolman, stored in the tag. The tool mints one if the spool has none. The spool then has one identity for a menu load and a tag load. The alternative leaves the field out, and readers derive the UUID from the chip's UID. | Workstreams 3 and 4. |
 | D4 | When the station imports a factory tag, who creates the spool? | Open. Spoolman's scan endpoint creates a spool from a decoded tag with `create: true`. Workstream 4 first checks how that picks or reuses the vendor and filament. If it duplicates them, the tool creates the records itself. | Workstream 4. |
@@ -48,6 +48,7 @@ rewrite its row as the answer and update the workstreams it changes.
 | D16 | Can the attach choice replace an instance UUID that a spool already has? | Open. Recommended: yes, after a confirmation. A spool the bridge has written to a printer already has a UUID, and its factory tag can't be rewritten to match. | Workstream 4. |
 | D17 | Where is a capability container that overstates the tag's size refused? | In the tool's encoder, which refuses to build one. The device stays a transport. The alternative is a `max_memory` option on the local component. | Workstreams 2 and 3. |
 | D18 | Does a tag the station writes copy the factory tag's layout: a size byte of `0x27`, so a 312-byte image, and a URI record before the OpenPrintTag record? | Open. Recommended: copy the size, because it's the layout the printer is known to read, and leave the URI record out unless workstream 5 shows the printer needs it. The plan's 316 bytes needs `0x28`, which no tag seen so far uses. | Workstreams 2 and 3. |
+| D19 | What makes the bridge write a tag? | Open. The direction: fields on a spool in Spoolman, such as a checkbox, tell the bridge what to write to a blank tag that it sees at the station, so a tap makes a tag for a spool that has none. Still to decide: what happens when two spools ask at once, whether a tag that isn't blank can be written, and what a tap does when no spool asks. | Workstream 9. |
 
 ## Goals and non-goals
 
@@ -68,9 +69,11 @@ The goals:
 
 Not in scope:
 
-- **Other bridge changes.** Writing and importing tags need none. The
-  plan adds one bridge change, workstream 8, and depends on one that's
-  planned elsewhere: writes to multi-tool printers (BF14).
+- **Other bridge changes.** The codec and the station client live in
+  the bridge's package, and the poll loop doesn't use them until
+  workstream 9. The plan adds one other bridge change, workstream 8,
+  and depends on one that's planned elsewhere: writes to multi-tool
+  printers (BF14).
 - **Charging from the tag.** The bridge charges from the printer's
   extrusion counters. The tag's consumed weight is the printer's own
   record.
@@ -78,8 +81,9 @@ Not in scope:
   tags only.
 - **Home Assistant.** The tool talks to the device directly. The device
   can also join Home Assistant, but nothing depends on it.
-- **A user interface.** The tool is a command line. A page or a display
-  on the device can come later.
+- **A user interface.** The command line is a developer script, and
+  Spoolman's own fields are the expected way to ask for a tag (D19). A
+  page or a display on the device can come later.
 
 ## What exists already
 
@@ -103,8 +107,17 @@ know what a tag means.
 | Part | Where | What it does |
 | --- | --- | --- |
 | Device | ESP32 with a PN5180, on ESPHome | Reads the chip's UID and the tag's memory. Writes bytes at an offset. |
-| Codec | Python | Decodes a tag image to fields, and encodes fields to a tag image. Derives the UUIDs the way the firmware does. |
-| Tool | Python | Talks to the device with `aioesphomeapi` and to Spoolman over its REST API. Runs the scan, import, write, and assign commands. |
+| Codec | Python, in the bridge's package | Decodes a tag image to fields, and encodes fields to a tag image. Derives the UUIDs the way the firmware does. |
+| Station client | Python, in the bridge's package | Talks to the device with `aioesphomeapi`. Reads a tag, writes an image, and applies the device's caller rules: the retries, the read-back, and the two writes for a blank tag. |
+| Command line | A developer script | Runs the scan, import, attach, and write commands by hand, over the codec, the station client, and Spoolman's REST API. |
+| Bridge | Python | Later, drives the station client itself and writes tags from Spoolman's fields (D19, workstream 9). |
+
+In this plan, "the tool" means the codec and the station client with
+whatever drives them: the command line now, and the bridge after
+workstream 9. The codec needs `cbor2` and the station client needs
+`aioesphomeapi`. Both are an optional extra of the package until
+workstream 9, so the bridge's image doesn't carry them before the
+bridge uses them.
 
 The tool calls the device's ESPHome API actions directly. An action
 returns a response, and an action's arguments fit in one API message of
@@ -451,13 +464,14 @@ Each workstream ends with something that works without the next one.
 | # | Workstream | Waits on | Done when |
 | --- | --- | --- | --- |
 | 1 | Hardware bring-up: the wiring, and the first-stage configuration. | Nothing. | The device reports the UID and the fields of the factory tag on a Prusament spool. |
-| 2 | The local component and its two actions. | Workstream 1. | A script reads the factory tag's memory and saves it as a test fixture. It writes a blank tag in two steps and reads the same bytes back. It also confirms that an image of 316 bytes writes and that block 79 is left alone. |
-| 3 | The codec. | D1, D2, D3, D6. | It decodes the firmware's stub tag, the specification's sample tag, the reference utilities' fixtures (D2), and the factory tag's fixture. It derives the instance UUID in the specification's example from that example's UID. In the integration suite, Spoolman's decoder reads its images to the same fields, which needs Spoolman 0.27.1 or later. |
-| 4 | The tool: scan, import, attach, and write, with the Spoolman updates. | Workstreams 2 and 3. D4, D7, D13, D16. | Each command works against the device and a Spoolman. A write reads the tag back and compares it. The tool skips the Spoolman tag on a Spoolman older than 0.27.0. The unit suite covers the tool with a fake device. The README has a section for the station, and `AGENTS.md` has rows for the new directories. |
+| 2 | The local component, its two actions, and the station client. | Workstream 1. | The unit suite covers the station client with a fake device. A developer script reads the factory tag's memory and saves it as a test fixture. It writes a copy of that image to a blank tag in two steps and reads the same bytes back. It also confirms that block 79 is left alone. The client refuses an image whose capability container overstates the tag (D17). |
+| 3 | The codec, in the bridge's package. | D2, D3, D6, D18. | It decodes the firmware's stub tag, the specification's sample tag, the reference utilities' fixtures (D2), and the factory tag's fixture. It derives the instance UUID in the specification's example from that example's UID. In the integration suite, Spoolman's decoder reads its images to the same fields, which needs Spoolman 0.27.1 or later. |
+| 4 | The command line: scan, import, attach, and write, with the Spoolman updates. | Workstreams 2 and 3. D4, D7, D13, D16. | Each command works against the device and a Spoolman. A write reads the tag back and compares it. The command line skips the Spoolman tag on a Spoolman older than 0.27.0. The logic that the bridge will reuse is in the bridge's package and covered by the unit suite, and the script holds only the prompts. The README has a section for the station. |
 | 5 | Acceptance on the printer. | Workstream 4. A tag reader fitted to the Core One L (D12). | The station's image matches a Prusa app image of the same data in every field the printer reads. The printer reports the instance UUID that the codec derived for the factory tag. A tag the station wrote goes on a spool that isn't the active one. That spool is assigned to the tool's location and then loaded. It loads on the Core One L as a tag load, the printer tracks usage on it, and the bridge charges the spool with no flag. |
 | 6 | Assigning a scanned spool to a tool. | Workstream 4. D8. For an INDX, workstream 7 of bridge-fixes.md (D11). | A scan at the station moves the spool to a tool's location, and after the next load the bridge charges that spool and writes the printer. |
 | 7 | Upstream. | Workstream 2. D9. | The issue is answered, and the local component is removed or kept. |
 | 8 | The bridge assigns a spool from its tag (D10). | D15. Nothing else for the unit and integration suites. Workstream 5's reader for a live check. | Loading a tagged spool that isn't in the tool's location moves it there, with scenario rows, tests in both suites, and the README updated. |
+| 9 | The bridge drives the station (D1). | Workstreams 2 and 3. D19. | With a station configured, the bridge writes a blank tag at the station for the spool that Spoolman's fields name, with scenario rows, tests in both suites, and the README updated. With no station configured, the bridge behaves as it does today. |
 
 Workstream 5 and workstream 8's live check must finish before the INDX
 upgrade.
