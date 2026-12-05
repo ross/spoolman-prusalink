@@ -39,7 +39,7 @@ rewrite its row as the answer and update the workstreams it changes.
 | D6 | How do the tag's consumed weight and Spoolman's used weight meet? | Once in each direction. A write sets the tag's `consumed_weight` from Spoolman's used weight. An import sets the new spool's used weight from the tag's `consumed_weight`. The station doesn't keep the two in step after that. | Workstreams 3 and 4. |
 | D7 | Does the tool register the chip's UID as a Spoolman tag? | Yes, when Spoolman is 0.27.0 or later, and it skips the step on an older Spoolman. Spoolman's own scan flow then finds the spool too. The bridge doesn't use it. | Workstreams 4 and 9. |
 | D8 | On a printer with no tag reader, how do you choose the tool a scanned spool goes to? | Open. The options are one reader per printer, a prompt in the command line, and a tag for each location. Decide it in workstream 6. | Workstream 6. |
-| D9 | Do the generic parts go upstream to the ESPHome component? | After workstream 2 works on hardware, open an issue upstream that asks whether a pull request is welcome. See [Upstream](#upstream). Each step needs your approval when it comes. | Workstream 7. |
+| D9 | Do the generic parts go upstream to the ESPHome component? | After workstream 2 works on hardware, open an issue upstream that asks whether a pull request is welcome. On hold since 2026-12-05, until the pull request for the write fix (D14) gets a response. See [Upstream](#upstream). Each step needs your approval when it comes. | Workstream 7. |
 | D10 | Does the bridge assign a spool to a tool from its tag's UUID? | Answered, 2026-12-04: yes, as workstream 8. Until it's built, assign the spool to the tool's location before you load it. | Workstream 8. |
 | D11 | The bridge writes nothing to an INDX today (BF14). Does the flow for printers with no tag reader target the INDX, or only the MK4 family? | Answered, 2026-12-04: the INDX. Workstream 6 waits on workstream 7 of [bridge-fixes.md](bridge-fixes.md), "Writes to toolchangers", for the write to the printer. | Workstream 6. |
 | D12 | The Core One L has no tag reader fitted. Does it get one? | Answered, 2026-12-04: yes, before the INDX upgrade. Fitting it is a prerequisite of workstream 5 and of workstream 8's live check, and the upgrade is the deadline for both. | Workstreams 5 and 8. |
@@ -479,7 +479,7 @@ Each workstream ends with something that works without the next one.
 | # | Workstream | Waits on | Done when |
 | --- | --- | --- | --- |
 | 1 | Hardware bring-up: the wiring, and the first-stage configuration. | Nothing. | The device reports the UID and the fields of the factory tag on a Prusament spool. |
-| 2 | The local component, its two actions, and the station client. | Workstream 1. | The unit suite covers the station client with a fake device. A developer script in `script/` reads the factory tag's memory and saves it as a test fixture. It writes a copy of that image to a blank tag in two steps and reads the same bytes back. It then writes a 316-byte image with a size byte of `0x28` over that copy, which is a transport check that needs no codec. That write also takes two steps, because the new container claims more than the reader holds. A read before and after the 316-byte write shows block 79 unchanged. The client refuses an image whose capability container overstates the tag (D17). `AGENTS.md` describes the new module and the script. |
+| 2 | The local component, its two actions, and the station client. | Workstream 1. | The unit suite covers the station client with a fake device. A developer script in `script/` reads the factory tag's memory and saves it as a test fixture. It writes a copy of that image to a blank tag in two steps and reads the same bytes back. It then writes a 316-byte image with a size byte of `0x28` over that copy, which is a transport check that needs no codec. That write also takes two steps, because the new container claims more than the reader holds. A read of block 79 after the container step, and again after the image, shows it unchanged. The client refuses an image whose capability container overstates the tag (D17). `AGENTS.md` describes the new module and the script. |
 | 3 | The codec, in the bridge's package. | D2, D3, D6, D18, D20. | It decodes the firmware's stub tag, the specification's sample tag, the reference utilities' fixtures (D2), and the factory tag's fixture. It derives the instance UUID in the specification's example from that example's UID. In the integration suite, Spoolman's decoder reads its images to the same fields, which needs Spoolman 0.27.1 or later. `AGENTS.md` describes the new module. |
 | 4 | The command line: scan, import, attach, and write, with the Spoolman updates. | Workstreams 2 and 3. D4, D7, D13, D16. | Each command works against the device and a Spoolman. A write reads the tag back and compares it. The command line skips the Spoolman tag on a Spoolman older than 0.27.0. The Spoolman steps of a write and an import go where the design table says, and the unit suite covers them. The script, in `script/`, holds only the prompts. The README has a section for the station, and `AGENTS.md` describes the new module and the script. |
 | 5 | Acceptance on the printer. | Workstream 4. A tag reader fitted to the Core One L (D12). | The station's image matches a Prusa app image of the same data in every field the printer reads. The printer reports the instance UUID that the codec derived for the factory tag. A tag the station wrote goes on a spool that isn't the active one. That spool is assigned to the tool's location and then loaded. It loads on the Core One L as a tag load, the printer tracks usage on it, and the bridge charges the spool with no flag. |
@@ -506,7 +506,8 @@ with a tag, and they share workstream 5's deadline.
 ### What has run
 
 Workstreams 1 and 2 are done. These ran on 2026-12-05, with the fork's
-fix, through the station client and `script/tag-station`:
+fix. The reads and writes went through the station client and
+`script/tag-station`:
 
 - A blank ICODE SLIX2 tag read as 8 zero bytes. The copy of the factory
   image went on in two steps and read back with the same 312 bytes.
@@ -531,8 +532,9 @@ remove the need for the local component:
 
 The encoder and everything about Spoolman stay here.
 
-Don't open the pull request for these first. Whether the author takes
-outside changes is unknown, and nothing in this plan waits on a merge.
+Don't open the pull request for these first. Ask in an issue (D9).
+Whether the author takes outside changes is unknown, and nothing in this
+plan waits on a merge.
 The fix to the reader's write (D14) is a separate, smaller pull request.
 
 ## What isn't verified
@@ -567,8 +569,8 @@ at the version named:
 
 These are inferred or untested:
 
-- The factory tag's size byte is `0x27`. What the Prusa app writes isn't
-  known.
+- What size byte the Prusa app writes isn't known. The factory tag's is
+  `0x27`.
 - That block 79 is a counter comes from another project's notes. The
   station has never written it, and it read as zeros on the one blank
   tag tested.
