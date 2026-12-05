@@ -88,16 +88,15 @@ The decisions are in pure code, and `app.py` does the I/O around them:
 - `printer_sync.py` builds the G-code job that sets the printer's filament. PrusaLink has
   no write endpoint for filament, so the bridge uploads a small `M865` job and runs it as
   a print.
-- `tagstation.py` is the client for the tag station, the NFC reader in `esphome/`. It
-  needs the `station` extra, `aioesphomeapi`, and the poll loop doesn't use it yet. See
-  `docs/nfc-tags.md`.
 
-The clients, `prusalink.py` and `spoolman.py`, raise the `ServiceError` hierarchy in
-`errors.py`. The PrusaLink client also raises `NoFilamentEndpoint` when the firmware has
-no filament endpoint or no usage counters, and `PrinterBridge.read()` catches it
-separately. The rest of the bridge never sees `httpx` or parsing errors, and it doesn't
-catch broader exceptions, so an error from the bridge's own code isn't mistaken for a
-bad answer.
+The clients, `prusalink.py`, `spoolman.py`, and `tagstation.py`, raise the `ServiceError`
+hierarchy in `errors.py`. The PrusaLink client also raises `NoFilamentEndpoint` when the
+firmware has no filament endpoint or no usage counters, and `PrinterBridge.read()` catches
+it separately. `tagstation.py` is the client for the tag station, the NFC reader in
+`esphome/`. It needs the `station` extra, which installs `aioesphomeapi`, and the poll
+loop doesn't use it yet. See `docs/nfc-tags.md`. The rest of the bridge never sees
+`httpx`, `aioesphomeapi`, or parsing errors, and it doesn't catch broader exceptions, so
+an error from the bridge's own code isn't mistaken for a bad answer.
 
 The bridge keeps its state in SQLite through `db.py`: per-tool state, flags, runouts,
 claims, the charge outbox, and the ledger. `state.py` is the same state in memory. The

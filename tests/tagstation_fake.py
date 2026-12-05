@@ -9,6 +9,7 @@ device accepts goes to the chip at once, but `read_tag` keeps returning the old 
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass, field
 
@@ -55,6 +56,7 @@ class FakeStation:
     fail_connect: int = 0  # Fail this many connects.
     fail_execute: int = 0  # Time out this many action calls.
     fail_disconnect: bool = False  # Disconnecting raises, after dropping the connection.
+    cancel_list: bool = False  # Listing the actions is cancelled, after connecting.
     answers: list = field(default_factory=list)  # Responses to the next read_tag calls.
     leave_at: float | None = None  # The tag leaves at the first poll at or after this.
     swap_at: float | None = None  # Another tag replaces it at the first poll after this.
@@ -94,13 +96,15 @@ class FakeStation:
             self.on_reader = None
         if self.swap_at is not None and self.clock >= self.swap_at:
             self.on_reader = "E0-04-01-08-00-00-00-02"
-        if self.on_reader is None:
+        if (self.on_reader or "") != self.held_uid:  # The reader reports a removal first.
             self.held_uid, self.held, self.write_pending = "", b"", False
-        elif self.on_reader != self.held_uid or (self.write_pending and self.settles):
+        if not self.held_uid or (self.write_pending and self.settles):
             self._read_tag()
 
     def _read_tag(self) -> None:
-        if self.on_reader is None:
+        # A container that claims more than the chip has makes the read past its end fail,
+        # so the reader keeps what it held, and tries again on the next poll.
+        if self.on_reader is None or held_size(self.chip) > CHIP_BYTES:
             return
         self.held_uid = self.on_reader
         self.held = bytes(self.chip[: held_size(self.chip)])
@@ -110,6 +114,8 @@ class FakeStation:
 
     async def connect(self, login: bool = False, log_errors: bool = True) -> None:
         assert login and not log_errors
+        if self.connected:
+            raise APIConnectionError("Already connected")
         if self.fail_connect:
             self.fail_connect -= 1
             raise APIConnectionError("connection refused")
@@ -117,12 +123,16 @@ class FakeStation:
         self.connects += 1
 
     async def disconnect(self, force: bool = False) -> None:
+        if not self.connected:
+            return
         self.connected = False
         self.disconnects += 1
         if self.fail_disconnect:
             raise APIConnectionError("disconnect failed")
 
     async def list_entities_services(self) -> tuple[list, list[Action]]:
+        if self.cancel_list:
+            raise asyncio.CancelledError
         return [], [Action(name) for name in self.actions]
 
     async def execute_service(self, action: Action, data: dict, *, return_response=None):

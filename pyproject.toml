@@ -17,12 +17,13 @@ dev = [
     "pytest-cov>=6.3",
     "ruff>=0.17,<0.18",
     "aiohttp>=3.9",
-    "aioesphomeapi>=43.0",
+    "aioesphomeapi>=44.13.2",
 ]
 # The printer simulator in simulator/, a development tool the image doesn't ship.
 sim = ["aiohttp>=3.9"]
-# The tag station client in tagstation.py. The image doesn't ship it until the bridge uses it.
-station = ["aioesphomeapi>=43.0"]
+# The tag station client in tagstation.py, which the image doesn't ship until the bridge uses
+# it. 44.13.2 is the first release that keeps a caller's cancellation during connect.
+station = ["aioesphomeapi>=44.13.2"]
 
 [project.scripts]
 spoolman-prusalink = "spoolman_prusalink.__main__:main"

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import socket
 from pathlib import Path
@@ -20,8 +21,9 @@ KEY = "px7tsbK3C7bpXHr2OevEV2ZMg/FsNBw2+O2gNPbXqAU="
 FACTORY_CONTAINER = FACTORY[:4]
 
 
-def station(fake: FakeStation) -> TagStation:
-    return TagStation("tag-station.local", KEY, client=fake, sleep=fake.sleep, clock=fake.monotonic)
+def station(fake: FakeStation, sleep=None) -> TagStation:
+    sleep = sleep or fake.sleep
+    return TagStation("tag-station.local", KEY, client=fake, sleep=sleep, clock=fake.monotonic)
 
 
 def answer(data) -> Response:
@@ -76,40 +78,88 @@ async def test_write_image_writes_a_tag_with_the_container_in_one_step():
     assert fake.chip[: len(FACTORY)] == FACTORY
 
 
-async def test_write_image_leaves_the_last_block_alone():
-    fake = FakeStation(FACTORY_CONTAINER)
-    fake.chip[316:320] = b"\xaa\xbb\xcc\xdd"
+async def test_write_image_leaves_the_bytes_past_the_image_alone():
+    marker = bytes.fromhex("a1a2a3a4 b1b2b3b4")
+    fake = FakeStation(bytes.fromhex("e1402801") + bytes(308) + marker)
     await station(fake).write_image(UID, FACTORY)
-    assert fake.chip[316:CHIP_BYTES] == b"\xaa\xbb\xcc\xdd"
+    assert fake.chip[:312] == FACTORY
+    assert fake.chip[312:CHIP_BYTES] == marker
 
 
-async def test_write_image_writes_an_8_byte_container_first():
-    image = bytes.fromhex("e1400001 00000002") + bytes(range(8))
-    fake = FakeStation(bytes(8))
-    await station(fake).write_image(UID, image)
-    assert fake.writes == [(0, image[:8]), (0, image)]
-    assert fake.chip[:16] == image
+async def test_write_image_writes_block_0_alone_when_the_container_differs():
+    fake = FakeStation(bytes.fromhex("e1402801"))
+    await station(fake).write_image(UID, FACTORY)
+    assert fake.writes == [(0, FACTORY_CONTAINER), (0, FACTORY)]
+    assert fake.chip[: len(FACTORY)] == FACTORY
 
 
 async def test_write_image_replaces_a_foreign_block_0():
     image = bytes.fromhex("e1400201") + bytes(range(12))
     fake = FakeStation(bytes.fromhex("01020304"))
     await station(fake).write_image(UID, image)
+    assert fake.writes == [(0, image[:4]), (0, image)]
     assert fake.chip[:16] == image
 
 
-async def test_write_image_refuses_when_the_reader_holds_less_than_the_container():
-    image = bytes.fromhex("e1400001 00000002") + bytes(range(8))
-    fake = FakeStation(bytes.fromhex("01020304"))
-    with pytest.raises(Rejected, match="holds 4 bytes .* 8-byte container"):
+async def test_a_container_write_reads_the_whole_chip_back():
+    # On the station, a blank tag reads as 8 zero bytes, and after this container it
+    # reads as 320, the last block too.
+    fake = FakeStation(bytes(8))
+    client = station(fake)
+    assert (await client.read()).memory == bytes(8)
+    await client.write_image(UID, bytes.fromhex("e1402801"))
+    assert (await client.read()).memory == bytes.fromhex("e1402801") + bytes(316)
+
+
+async def test_a_tag_that_claims_more_than_the_chip_reads_as_no_tag():
+    assert await station(FakeStation(bytes.fromhex("e1400001 0000ffff"))).read() is None
+
+
+async def test_write_image_refuses_an_8_byte_container_before_any_io():
+    # Written over a 4-byte container in one write, block 0 could land without block 1,
+    # and the size would come from bytes 6 and 7 of the old content.
+    fake = FakeStation(FACTORY)
+    image = bytes.fromhex("e1400001 00000028") + FACTORY[8:]
+    with pytest.raises(ImageError, match="8-byte capability container"):
         await station(fake).write_image(UID, image)
-    assert fake.writes == []
+    assert fake.connects == 0
 
 
-async def test_write_image_fails_when_the_container_doesnt_take():
+@pytest.mark.parametrize(
+    "tag",
+    [
+        pytest.param(bytes.fromhex("e1400001 00000028"), id="8-byte container"),
+        pytest.param(bytes.fromhex("01020004 12345678"), id="foreign block 0, byte 2 is 0"),
+    ],
+)
+async def test_write_image_resends_block_0_alone_when_it_doesnt_land(tag):
+    # Had block 1 landed without block 0, the 8-byte container's size would come from the
+    # factory image's bytes 6 and 7, 2,424 bytes, and the reader could never read the tag.
+    fake = FakeStation(tag, drop={0})
+    await station(fake).write_image(UID, FACTORY)
+    assert fake.writes == [(0, FACTORY_CONTAINER), (0, FACTORY_CONTAINER), (0, FACTORY)]
+    assert fake.chip[: len(FACTORY)] == FACTORY
+
+
+async def test_write_image_fails_when_block_0_doesnt_take():
     fake = FakeStation(bytes(8), stuck={0: bytes(4)})
-    with pytest.raises(BadAnswer, match="holds 8 bytes .* 312-byte image"):
+    with pytest.raises(BadAnswer, match="differs from the image at byte 0 after 3 writes"):
         await station(fake).write_image(UID, FACTORY)
+    assert fake.writes == [(0, FACTORY_CONTAINER)] * 3
+
+
+async def test_write_image_fails_when_the_reader_holds_too_little_for_the_image():
+    fake = FakeStation(bytes(8))
+    sleep = fake.sleep
+
+    async def short_read(seconds):
+        await sleep(seconds)
+        if not fake.write_pending:
+            fake.held = fake.held[:300]
+
+    client = station(fake, sleep=short_read)
+    with pytest.raises(BadAnswer, match="holds 300 bytes .* 312-byte image"):
+        await client.write_image(UID, FACTORY)
     assert fake.writes == [(0, FACTORY_CONTAINER)]
 
 
@@ -187,15 +237,6 @@ async def test_write_image_fails_when_the_tag_never_matches():
     assert len(fake.writes) == 3
 
 
-async def test_write_image_fails_when_the_tag_reads_back_shorter():
-    # The tag claims 320 bytes. Writing block 0 should make it claim 312, but it stores a
-    # container that claims 304, so the reader holds too little for a resend.
-    fake = FakeStation(bytes.fromhex("e1402801"), stuck={0: bytes.fromhex("e1402601")})
-    with pytest.raises(BadAnswer, match="reads back 304 bytes, fewer than the 312-byte image"):
-        await station(fake).write_image(UID, FACTORY)
-    assert len(fake.writes) == 1
-
-
 async def test_write_image_gives_up_on_a_tag_that_never_settles():
     fake = FakeStation(FACTORY_CONTAINER, settles=False)
     with pytest.raises(BadAnswer, match="didn't read tag .* again in 8 s"):
@@ -241,6 +282,18 @@ async def test_a_failed_disconnect_after_a_timeout_still_reports_the_timeout():
         await client.read()
     assert isinstance(raised.value.__cause__, TimeoutError)
     assert fake.disconnects == 1
+
+
+async def test_a_cancelled_connect_leaves_no_connection_open():
+    fake = FakeStation(FACTORY, cancel_list=True)
+    client = station(fake)
+    with pytest.raises(asyncio.CancelledError):
+        await client.read()
+    assert not fake.connected
+    await client.aclose()
+    fake.cancel_list = False
+    assert (await client.read()).uid == UID
+    assert fake.connects == 2
 
 
 async def test_the_real_library_reports_a_refused_connection_as_unreachable():
