@@ -271,7 +271,7 @@ Each workstream ends with something that works without the next one.
 | # | Workstream | Done when |
 | --- | --- | --- |
 | 1 | Hardware bring-up: the wiring, and the first-stage configuration. | The device reports the UID and the fields of the factory tag on a Prusament spool. |
-| 2 | The local component and its two actions. | A script reads the factory tag's memory and saves it as a test fixture. It a blank tag in two steps and reads the same bytes back. It also confirms that an image of 316 bytes writes and that block 79 is left alone. |
+| 2 | The local component and its two actions. | A script reads the factory tag's memory and saves it as a test fixture. It writes a blank tag in two steps and reads the same bytes back. It also confirms that an image of 316 bytes writes and that block 79 is left alone. |
 | 3 | The codec. | It decodes the firmware's stub tag, the specification's sample tag, and the factory tag's fixture. Spoolman's decoder and the reference utilities read its images to the same fields. It derives the instance UUID that the printer reports for the same tag. |
 | 4 | The tool: scan, import, and write, with the Spoolman updates. | Each command works against the device and a Spoolman, and the unit suite covers the tool with a fake device. |
 | 5 | Acceptance on the printer. | A tag the station wrote loads on the Core One L as a tag load, the printer tracks usage on it, and the bridge matches the spool. |
