@@ -16,9 +16,12 @@ The plan also adds one bridge change, so that loading a tagged spool on a
 printer with a tag reader assigns the spool
 ([workstream 8](#workstreams)).
 
-Draft, 2026-12-04. Nothing here is built, and nothing has run on
-hardware. [What isn't verified](#what-isnt-verified) says where each
-fact comes from and what wasn't tested.
+Draft, 2026-12-05. The device is built and its firmware runs: the reader
+answers and has read the Prusament factory tag, and nothing has been
+written to a tag yet.
+[`esphome/README.md`](../esphome/README.md#status) has the status.
+Nothing else here has run. [What isn't verified](#what-isnt-verified)
+says where each fact comes from and what wasn't tested.
 
 ## Decisions for Ross
 
@@ -43,6 +46,8 @@ rewrite its row as the answer and update the workstreams it changes.
 | D14 | If the upstream `pn5180` component fails workstream 2, what replaces it? | Decide then, from what failed. The options are a fix sent upstream, a fork, and a reader component of your own. | Workstream 2, only if it fails. |
 | D15 | Does a tag with the assigned spool's UUID confirm an unconfirmed swap? | Open. Recommended: yes, in workstream 8. Today nothing the printer reports about the loaded filament confirms a swap, because a runout reload keeps the old spool's name, color, and UUID. Without this, a reload of the active spool from its new tag is flagged (S4). The decision includes the signal. The bridge's current test, that it saw the UUID appear, never passes here: the tag carries the UUID the bridge already wrote to the tool, so the reload shows the same UUID as before the unload. The confirmation needs its own signal, such as a reading with no UUID between the unload and the load. The decision also says whether a runout in a print that no poll saw, which looks the same as an idle unload, is an accepted limit. | Workstream 8. |
 | D16 | Can the attach choice replace an instance UUID that a spool already has? | Open. Recommended: yes, after a confirmation. A spool the bridge has written to a printer already has a UUID, and its factory tag can't be rewritten to match. | Workstream 4. |
+| D17 | Where is a capability container that overstates the tag's size refused? | In the tool's encoder, which refuses to build one. The device stays a transport. The alternative is a `max_memory` option on the local component. | Workstreams 2 and 3. |
+| D18 | Does a tag the station writes copy the factory tag's layout: a size byte of `0x27`, so a 312-byte image, and a URI record before the OpenPrintTag record? | Open. Recommended: copy the size, because it's the layout the printer is known to read, and leave the URI record out unless workstream 5 shows the printer needs it. The plan's 316 bytes needs `0x28`, which no tag seen so far uses. | Workstreams 2 and 3. |
 
 ## Goals and non-goals
 
@@ -172,6 +177,14 @@ meta, main, and aux. On an ICODE SLIX2 tag the image must fit in 316
 bytes, blocks 0 to 78. Block 79 is a counter that can't be written. The
 aux region starts on a block boundary.
 
+The Prusament factory tag, read at the station on 2026-12-05, differs
+from that in two ways. Its capability container is `E1 40 27 01`, so its
+image is 312 bytes, blocks 0 to 77, and the NDEF terminator is the last
+byte. Its NDEF message has two records: a URI record, then the
+`application/vnd.openprinttag` record. Its aux region is an empty map at
+byte 276, the start of block 69. Whether a tag the station writes copies
+the size and the URI record is open (D18).
+
 ### What a scan leads to
 
 The tool looks the tag's instance UUID up among every spool in Spoolman,
@@ -216,10 +229,16 @@ Spoolman lacks. If a later step fails, run the command again: it finds
 the spool's UUID and writes the same image.
 
 A blank tag takes two writes. The reader sizes its copy of the memory
-from the capability container, so on a blank tag it holds only block 0
-and refuses a write past it. The tool writes the 4-byte capability
-container first, waits for the reader to read the tag again at its new
-size, and then writes the rest.
+from the capability container, so on a blank tag it holds only blocks 0
+and 1, 8 bytes, and refuses a write past them. The tool writes the
+4-byte capability container first, waits for the reader to read the tag
+again at its new size, and then writes the rest. On an ICODE SLIX2 tag,
+the reader holds 312 bytes with the factory tag's size byte, `0x27`, and
+needs `0x28` to hold a 316-byte image (D18). The size byte must not
+claim more than the chip has (D17). See
+"What a caller must know" in
+[`esphome/README.md`](../esphome/README.md#what-a-caller-must-know) for
+why.
 
 ### Importing a factory tag
 
@@ -321,30 +340,42 @@ These files go in the repository:
 | Path | What it holds |
 | --- | --- |
 | `esphome/tag-station.yaml` | The device's configuration. Wi-Fi and API keys come from `!secret`, so the file holds nothing private. |
-| `esphome/components/` | A small local ESPHome component, described below. |
-| `esphome/README.md` | The wiring, how to flash the device, and how the tool reaches it. |
+| `esphome/secrets.example.yaml` | A template for `secrets.yaml`, which git ignores. |
+| `esphome/components/tag_station/` | A small local ESPHome component, described below. |
+| `esphome/README.md` | The wiring, how to flash the device, the two actions, and how the tool reaches it. |
 
 The configuration pins the external `pn5180` component to a commit. The
 upstream repository changes often and has one author, so the device
-doesn't follow its main branch. The plan was read at commit `fcdc3c0`.
+doesn't follow its main branch. The plan was read at commit `fcdc3c0`,
+but the configuration pins `7cecbc4`, the parent of `4933f76`. Commit
+`4933f76` and later, `fcdc3c0` among them, call `setup_wake_interrupt`,
+which ESPHome 2026.11.2 doesn't have, so they don't compile on it. Between
+`7cecbc4` and `fcdc3c0` only the reader's `pn5180.cpp` and `pn5180.h`
+differ, in helper substitutions, and nothing in `openprinttag`.
 
 The `pn5180` component gives a tag's memory only to C++ listeners, and
 its `openprinttag` component passes on only the decoded record. The local
 component is a small listener. It keeps the memory of the tag on the
 reader and offers two API actions: one returns the UID and the memory,
 and one writes bytes at an offset. It's expected to need only the
-reader's public API, and so no fork.
+reader's public API, and so no fork. It uses only `add_listener` and
+`write`.
 
-The configuration comes in two stages. The first uses only the upstream
-components, and reports the UID and the decoded fields of a tag. That's
-enough to check the hardware. The second adds the local component and its
-actions.
+Both stages are in the one file, `tag-station.yaml`. The first stage is
+the upstream `pn5180` and `openprinttag` components, which report the UID
+and the decoded fields of a tag. That's enough to check the hardware. The
+second stage is the `tag_station` component and two `api` actions,
+`read_tag` and `write_tag`. [`esphome/README.md`](../esphome/README.md)
+is the reference for both actions.
 
 ### Wiring
 
-The table is for an ESP-WROOM-32 development board. The PN5180's pin
-names come from the component's documentation, so check them against the
-labels on your module.
+There are two mappings: one for an ESP-WROOM-32 development board, and
+one for an ESP32-DevKitC with a WROVER module, which is the board the
+station is built on. The PN5180's pin names come from the component's
+documentation, so check them against the labels on your module.
+
+#### ESP-WROOM-32 development board
 
 | PN5180 pin | ESP32 pin | Note |
 | --- | --- | --- |
@@ -362,7 +393,33 @@ labels on your module.
 | AUX, GPIO | Not connected | |
 
 GPIO16 and GPIO17 are free on a WROOM-32 module. A WROVER module uses
-them for its memory, so move BUSY and RST on such a board.
+them for its memory, so BUSY and RST move on such a board. The mapping
+for a WROVER module below also works here.
+
+#### ESP32-DevKitC with a WROVER module
+
+The module keeps GPIO16 and GPIO17 for its PSRAM, and the board doesn't
+connect those header pins. That comes from Espressif's
+[ESP32-DevKitC V4 guide](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32/esp32-devkitc/user_guide.html),
+which describes them as available only on boards with a WROOM or SOLO
+module. The board has no LCD, microSD slot, camera, or on-board JTAG, so
+nothing else shares these pins. This mapping also works on a WROOM-32
+board.
+
+| PN5180 pin | ESP32 pin | Note |
+| --- | --- | --- |
+| 5V | 5V | Powers the RF driver. The field stays on all the time. |
+| 3.3V | 3V3 | The logic supply. |
+| GND | GND | |
+| SCK | GPIO18 | |
+| MISO | GPIO19 | |
+| MOSI | GPIO23 | |
+| NSS | GPIO5 | The chip select. GPIO5 is a strapping pin, and it's the usual chip select on these boards. |
+| BUSY | GPIO34 | Required. An input-only pin, which suits a line the PN5180 drives. |
+| RST | GPIO27 | Optional, and recommended. |
+| IRQ | GPIO35 | Optional, and recommended. An input-only pin, which suits a line the PN5180 drives. |
+| REQ | Not connected | A high level at reset starts the chip's firmware download mode. |
+| AUX, GPIO | Not connected | |
 
 ## Risks
 
@@ -435,8 +492,8 @@ been written on hardware, and nothing in this plan waits on a merge.
 
 ## What isn't verified
 
-Nothing in this plan was run. These were read in source, at the version
-named:
+Only the device's firmware has run, as far as its status says. These
+were read in source, at the version named:
 
 - **The bridge**, at `1f4d51d`.
 - **The firmware's tag code**, in a checkout at `cac418526`. That branch
@@ -448,7 +505,9 @@ named:
   endpoint, the decoder, and that the instance UUID isn't stored. The
   0.27.0 and 0.27.1 boundaries come from Spoolman's wiki and its release
   tags.
-- **The ESPHome components**, at `fcdc3c0`: the listener interface, the
+- **The ESPHome components**, at `fcdc3c0`, with the code the device
+  pins, `7cecbc4`, differing only in helper substitutions in the
+  reader: the listener interface, the
   write call, how the reader sizes a tag's memory, and "a few
   centimeters" of range, which is the component's own claim.
 - **ESPHome and `aioesphomeapi`**, on their main branches: action
@@ -463,10 +522,15 @@ named:
 These are inferred or untested:
 
 - The blank-tag behavior is read from the component's code, not tested.
+- The reader counts the container's size from block 0. The factory tag
+  uses `0x27`. What the Prusa app writes isn't known.
 - No write has run on a PN5180. The 316-byte limit and block 79 come from
   another project's notes.
-- That the local component needs no fork, and its size, are estimates.
-- The pin table hasn't been wired.
+- The local component uses only the reader's public API, `add_listener`
+  and `write`, so it needs no fork. That's from reading the code. It
+  hasn't run.
+- The WROVER pin table is wired, and the reader reads a tag on it. The
+  WROOM-32 table hasn't been wired.
 - How Spoolman's `create: true` picks the vendor and filament wasn't read
   (D4).
 - Whether Spoolman rejects a store to an extra field that isn't
