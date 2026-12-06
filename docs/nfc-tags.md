@@ -632,6 +632,13 @@ These are inferred or untested:
   Prusa app. Spoolman's decoder has read its images, and the one tag the
   app has read was a copy of the factory image. Workstream 5 is the
   check.
+- On Core One and Core One L builds, a tag whose name isn't a preset's
+  may always stop at the tag's detail screen, whatever temperatures it
+  carries. Those builds start `requires_ht_idler_door` as missing, and no
+  tag field sets it. That's read in the firmware source at `7d9a6f1`,
+  and it contradicts "or no temperature below is missing" in
+  [What a tag must carry](#what-a-tag-must-carry). Workstream 5 is the
+  check.
 - The scan, import, attach, and write commands haven't run against the
   device. Their station side runs on the fake device, which follows the
   device's source and the reads and writes in

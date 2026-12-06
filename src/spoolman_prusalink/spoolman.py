@@ -65,7 +65,9 @@ class ScanAnswer:
     # Whether Spoolman created a spool for the tag. None when Spoolman is older than
     # 0.27.1, which ignores `create` and doesn't say.
     created: bool | None
-    decoded: bool  # Whether Spoolman decoded the payload.
+    # Whether Spoolman decoded the payload. A create that Spoolman refuses also reads as not
+    # decoded.
+    decoded: bool
 
 
 def _extra_str(extra: dict | None, key: str | None) -> str | None:
@@ -340,7 +342,8 @@ class Spoolman:
 
     async def link_tag(self, spool_id: int, uid: str, tag_format: str | None = None) -> str:
         """Link a chip's UID to a spool as a Spoolman tag. Returns the UID as Spoolman
-        normalizes it. Linking it to the same spool again changes nothing.
+        normalizes it. Linking it to the same spool again changes nothing, except that a
+        different format replaces the stored one.
 
         Raises `TagTaken` if another spool or a filament holds the UID, `NotFound` if the
         spool doesn't exist, and `TagsUnsupported` on a Spoolman older than 0.27.0.

@@ -2,7 +2,9 @@
 
 `tag_fields` maps a spool to the main and aux fields that `openprinttag.encode` takes. It
 refuses a spool that lacks a field the printer needs, and names every such field at once,
-so they can be fixed in Spoolman in one pass. It never makes up a value Spoolman lacks.
+so they can be fixed in Spoolman in one pass. It never makes up a value Spoolman lacks,
+except the temperatures, which come from `printer_sync.temperatures()`: the material's
+preset when Spoolman has none, and a preheat the preset or the bridge's default gives.
 See "What a tag must carry" in docs/nfc-tags.md.
 
 The poll loop mustn't import this module: `openprinttag` needs `cbor2`, which the
@@ -17,7 +19,7 @@ from typing import Any
 
 from . import openprinttag as opt
 from .models import SpoolDetail
-from .printer_sync import NAME_LIMIT, CannotSync, temperatures
+from .printer_sync import NAME_LIMIT, CannotSync, preset_for, temperatures
 
 # The fields' limits in the specification, in UTF-8 bytes.
 BRAND_LIMIT = 31
@@ -43,10 +45,11 @@ def tag_fields(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return the main and aux fields of the tag for `detail`'s spool.
 
-    The temperatures are those the bridge writes to a printer for a menu load, so a tag
-    load and a menu load agree. Raises `CannotTag` naming every field that's missing or
-    can't be written. `openprinttag.encode` can still refuse a value out of the codec's
-    range, such as an absurd weight, with a `TagError`.
+    The temperatures are those the bridge writes to a printer for a menu load, and a
+    material that's a printer preset is written in the preset's spelling, so a tag load and
+    a menu load give the printer the same filament. Raises `CannotTag` naming every field
+    that's missing or can't be written. `openprinttag.encode` can still refuse a value out
+    of the codec's range, such as an absurd weight, with a `TagError`.
     """
     spool = detail.spool
     problems: list[str] = []
@@ -92,6 +95,10 @@ def tag_fields(
             "needs for the filament's name; change it in Spoolman"
         )
     else:
+        # The firmware matches preset names, and the TPU alias, exactly and in upper case. A
+        # material in another case would load from the tag without its preset.
+        if preset_for(spool):
+            material = material.upper()
         main["material_abbreviation"] = material
         if material.upper() in opt.MATERIAL_TYPES:
             main["material_type"] = material.upper()

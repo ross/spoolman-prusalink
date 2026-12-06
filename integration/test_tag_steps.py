@@ -68,8 +68,10 @@ async def test_m9_detail_reads_what_a_tag_needs(spoolman: SpoolmanHelper, client
 async def test_m9_detail_reads_multi_color_and_falls_back_for_the_tare(
     spoolman: SpoolmanHelper, client: Spoolman
 ):
-    """Multi-color: the colors in order. A new spool copies the filament's weights; with its
-    own spool weight cleared, the tare is the filament's."""
+    """Multi-color colors keep their order, and a cleared spool weight leaves the filament's tare.
+
+    A new spool copies the filament's weights, so the tare falls back only after the
+    spool's own is cleared."""
     vendor = await spoolman.vendor()
     filament = await spoolman.filament(
         vendor,

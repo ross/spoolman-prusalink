@@ -82,8 +82,9 @@ class Spool:
 class SpoolDetail:
     """One spool with what a tag needs and `Spool` merges or leaves out.
 
-    Each value is None when Spoolman has none. Nothing falls back to another field, apart
-    from the tare, which is the spool's, else the filament's, else the vendor's.
+    Each value is None when Spoolman has none, or empty for a tuple. Nothing falls back to
+    another field, apart from the tare, which is the spool's, else the filament's, else the
+    vendor's.
     """
 
     spool: Spool

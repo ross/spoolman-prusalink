@@ -134,6 +134,42 @@ async def test_detail_error_is_raised():
     await sm.aclose()
 
 
+async def test_detail_500_with_a_readable_spool_body_is_still_an_error():
+    sm = answering(500, full_spool())
+    with pytest.raises(BadAnswer) as raised:
+        await sm.detail(7)
+    assert raised.value.status == 500
+    await sm.aclose()
+
+
+async def test_detail_reads_the_uuid_flag_and_claim_fields():
+    data = full_spool()
+    data["extra"] = {
+        "instance_uuid": json.dumps("0c6b9a4e-58b4-4d39-9d0e-3c6f0e0b2a17"),
+        "bridge_flag": json.dumps("check me"),
+        "claim": json.dumps(True),
+    }
+    sm = client(
+        FakeSpoolman([data]),
+        uuid_field="instance_uuid",
+        flag_field="bridge_flag",
+        claim_field="claim",
+    )
+    got = (await sm.detail(7)).spool
+    assert got.instance_uuid == "0c6b9a4e-58b4-4d39-9d0e-3c6f0e0b2a17"
+    assert got.flag == "check me"
+    assert got.claim is True
+    await sm.aclose()
+
+
+async def test_detail_keeps_a_tare_of_zero():
+    data = full_spool()
+    data["spool_weight"] = 0
+    sm = client(FakeSpoolman([data]))
+    assert (await sm.detail(7)).tare == 0
+    await sm.aclose()
+
+
 # version
 
 
@@ -159,6 +195,14 @@ async def test_version_without_a_version_is_a_bad_answer():
     sm = answering(200, {"debug_mode": False})
     with pytest.raises(BadAnswer, match="can't read Spoolman's info"):
         await sm.version()
+    await sm.aclose()
+
+
+async def test_version_error_is_raised():
+    sm = answering(500, {"version": "0.27.1"})
+    with pytest.raises(BadAnswer) as raised:
+        await sm.version()
+    assert raised.value.status == 500
     await sm.aclose()
 
 
@@ -190,6 +234,18 @@ async def test_spools_with_uuid_finds_archived_spools_ignoring_case():
     await sm.aclose()
 
 
+async def test_spools_with_uuid_wants_the_whole_uuid():
+    value = "0c6b9a4e-58b4-4d39-9d0e-3c6f0e0b2a17"
+    near = [value[:-1], value + "0", "x" + value, value[1:]]
+    spools = [
+        {**spool(7 + i), "extra": {"instance_uuid": json.dumps(text)}}
+        for i, text in enumerate(near)
+    ]
+    sm = client(FakeSpoolman(spools), uuid_field="instance_uuid")
+    assert await sm.spools_with_uuid(value) == []
+    await sm.aclose()
+
+
 async def test_spools_with_uuid_needs_the_uuid_field():
     sm = client(FakeSpoolman([]))
     with pytest.raises(ValueError, match="no uuid_field"):
@@ -207,6 +263,23 @@ async def test_link_tag_links_once_and_returns_the_normalized_uid():
     assert await sm.link_tag(7, UID.lower()) == NORMAL_UID
     assert fake.writes == [("tag", 7, NORMAL_UID)]
     assert (await sm.detail(7)).tag_uids == (NORMAL_UID,)
+    await sm.aclose()
+
+
+async def test_link_tag_sends_the_format_only_when_given_and_stores_it():
+    fake = FakeSpoolman([spool(7), spool(8)])
+    bodies = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return fake.handle(request)
+
+    sm = Spoolman("http://spoolman", transport=httpx.MockTransport(handle))
+    await sm.link_tag(7, UID, "openprinttag")
+    await sm.link_tag(8, "E0AA")
+    assert bodies == [{"uid": UID, "format": "openprinttag"}, {"uid": "E0AA"}]
+    assert fake.spools[7]["tags"][0]["format"] == "openprinttag"
+    assert "format" not in fake.spools[8]["tags"][0]
     await sm.aclose()
 
 
@@ -373,7 +446,7 @@ async def test_scan_tag_with_create_that_spoolman_refuses_creates_nothing():
     fake.creates = lambda spool_id: None
     sm = client(fake)
     assert await sm.scan_tag(UID, IMAGE, create=True) == ScanAnswer(
-        NORMAL_UID, None, None, created=False, decoded=True
+        NORMAL_UID, None, None, created=False, decoded=False
     )
     fake.decodes = False
     assert await sm.scan_tag(UID, IMAGE, create=True) == ScanAnswer(

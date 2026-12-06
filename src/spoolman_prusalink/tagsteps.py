@@ -335,14 +335,16 @@ class NotCreated:
     """Import: Spoolman created nothing for the tag."""
 
     uid: str
-    decoded: bool  # Whether Spoolman decoded the tag's payload.
+    # Whether Spoolman's answer has the decoded fields. Spoolman clears them when it
+    # refuses the tag's values, so only a tag that isn't for FFF filament keeps them.
+    decoded: bool
     ok = False
 
     def __str__(self) -> str:
         why = (
-            "It read the tag, so it refused the tag's values, or the tag isn't for FFF filament."
+            "It read the tag, which isn't for FFF filament."
             if self.decoded
-            else "It couldn't read the tag's payload."
+            else "It couldn't read the tag's payload, or it refused the tag's values."
         )
         return f"Spoolman created no spool for tag {self.uid}. {why} Nothing changed."
 

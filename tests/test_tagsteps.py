@@ -413,10 +413,11 @@ async def test_import_that_spoolman_creates_nothing_for_stops(decodes):
     rig.fake.creates = lambda spool_id: None
     rig.fake.decodes = decodes
     result = await rig.steps.import_tag()
-    assert result == NotCreated(UID, decodes)
     assert not result.ok
-    why = "refused the tag's values" if decodes else "couldn't read the tag's payload"
-    assert why in str(result)
+    # Spoolman clears the decoded fields of a create it refuses, as the fake does.
+    assert result == NotCreated(UID, False)
+    assert "couldn't read the tag's payload, or it refused the tag's values" in str(result)
+    assert "isn't for FFF filament" in str(NotCreated(UID, True))
     assert rig.fake.spools == {}
 
 
