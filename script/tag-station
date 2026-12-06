@@ -1,14 +1,28 @@
 #!/usr/bin/env bash
-# Read or write the tag on the tag station's reader, from this checkout.
+# Drive the tag station from this checkout.
 #
-#   script/tag-station read [--save FILE]
-#   script/tag-station write FILE [--overwrite]
+#   script/tag-station scan
+#   script/tag-station import
+#   script/tag-station attach SPOOL
+#   script/tag-station write SPOOL [--overwrite]
+#   script/tag-station read-image [--save FILE]
+#   script/tag-station write-image FILE [--overwrite]
 #
-# `read` prints the tag's UID and memory, and `--save` writes the memory to FILE.
-# `write` puts FILE at the start of the tag, and refuses a tag that isn't blank
-# unless you pass `--overwrite`. `--host` picks the station (default
-# tag-station.local). The API encryption key comes from `--key`, else
-# $TAG_STATION_SCRIPT_KEY, else the api_encryption_key line of esphome/secrets.yaml.
+# `scan` says which spool the tag on the reader is. `import` adds a factory
+# tag's spool to Spoolman. `attach` gives the tag to a spool already in
+# Spoolman. `write` writes a spool to the tag. Each asks before it replaces an
+# instance UUID or writes over a tag, and `--yes` answers yes. These four need
+# Spoolman's URL, from `--spoolman-url` or $TAG_STATION_SCRIPT_SPOOLMAN_URL, and
+# the spool extra field that holds the instance UUID, from `--uuid-field` or
+# $TAG_STATION_SCRIPT_UUID_FIELD. Give it the bridge's `uuid_field`.
+#
+# `read-image` prints the tag's UID and memory, and `--save` writes the memory
+# to FILE. `write-image` puts FILE at the start of the tag, and refuses a tag
+# that isn't blank unless you pass `--overwrite`.
+#
+# `--host` picks the station (default tag-station.local). The API encryption
+# key comes from `--key`, else $TAG_STATION_SCRIPT_KEY, else the
+# api_encryption_key line of esphome/secrets.yaml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

@@ -282,6 +282,59 @@ async def test_link_tag_answer_without_a_uid_is_a_bad_answer():
     await sm.aclose()
 
 
+# tag_holder
+
+
+async def test_tag_holder_names_the_spool_archived_or_not_and_the_filament():
+    held = {**spool(7), "archived": True, "tags": [{"uid": NORMAL_UID}]}
+    fake = FakeSpoolman([spool(6), held])
+    sm = client(fake)
+    assert await sm.tag_holder(UID) == (7, None)
+    assert await sm.tag_holder("E0-00-00-00-00-00-00-01") == (None, None)
+    del fake.spools[7]
+    fake.filament_tags[NORMAL_UID] = 4
+    assert await sm.tag_holder(UID.lower()) == (None, 4)
+    await sm.aclose()
+
+
+async def test_tag_holder_on_a_spoolman_without_tags_finds_nothing():
+    """Spoolman before 0.27.0 ignores the filter and lists everything, with no tags."""
+    fake = FakeSpoolman([spool(7)])
+    fake.filament_tags[NORMAL_UID] = 4
+    fake.version = "0.26.1"
+    sm = client(fake)
+    assert await sm.tag_holder(UID) == (None, None)
+    await sm.aclose()
+
+
+async def test_tag_holder_sends_the_filter():
+    seen = []
+
+    def handle(request):
+        seen.append((request.url.path, dict(request.url.params)))
+        return httpx.Response(200, json=[{"id": 9, "tags": [{"uid": "E0AA"}]}])
+
+    sm = Spoolman("http://spoolman", transport=httpx.MockTransport(handle))
+    assert await sm.tag_holder("e0:aa") == (9, 9)
+    assert seen == [
+        ("/api/v1/spool", {"tag": "e0:aa", "allow_archived": "true"}),
+        ("/api/v1/filament", {"tag": "e0:aa"}),
+    ]
+    await sm.aclose()
+
+
+async def test_tag_holder_errors_are_raised():
+    sm = client(FakeSpoolman([]))
+    with pytest.raises(Rejected) as raised:
+        await sm.tag_holder("not hex")
+    assert raised.value.status == 400
+    await sm.aclose()
+    sm = answering(200, [{"tags": [{"uid": NORMAL_UID}]}])
+    with pytest.raises(BadAnswer, match="can't read Spoolman's spools with tag"):
+        await sm.tag_holder(UID)
+    await sm.aclose()
+
+
 # scan_tag
 
 

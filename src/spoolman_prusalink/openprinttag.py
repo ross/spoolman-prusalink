@@ -478,7 +478,10 @@ def _regions(payload: bytes) -> dict[str, tuple[int, int]]:
         if type(key) is int and key in (0, 1, 2, 3):
             if not _is_int(value):
                 raise TagError(f"meta key {key} is {value!r}, not an offset or a size")
-            values[key] = value
+            # The firmware reads 0 as unset: a main region right after the meta, no aux
+            # region, or a size that runs to the next region.
+            if value:
+                values[key] = value
     main_offset = values.get(0, meta_end)
     aux_offset = values.get(2)
     stops = sorted({main_offset, len(payload), aux_offset} - {None})

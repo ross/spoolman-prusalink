@@ -34,7 +34,8 @@ a fresh clone or worktree needs no setup step.
 | `script/demo` | Runs a Spoolman container, the simulator, and the bridge together. |
 | `script/server` | Runs the bridge with `./config.toml`. `script/server once` polls once and exits. |
 | `script/firmware-check` | Compares the copied firmware tables with the firmware source. |
-| `script/tag-station read` | Reads the tag on the tag station. `write FILE` writes an image to it. |
+| `script/tag-station scan` | Says which spool the tag on the tag station is. `import`, `attach SPOOL` and `write SPOOL [--overwrite]` change Spoolman and the tag; each needs `--spoolman-url` and `--uuid-field` or the script's own environment variables. |
+| `script/tag-station read-image` | Prints the tag's raw memory, and `--save FILE` saves it. `write-image FILE` writes an image to the tag. |
 | `.venv/bin/python -m integration.table --write` | Regenerates the scenario table in `integration/README.md`. |
 
 Before you finish a change, run `script/test` and `script/lint`. CI also runs
@@ -107,7 +108,18 @@ The decisions are in pure code, and `app.py` does the I/O around them:
   such field at once, and it never makes up a value Spoolman lacks. Its temperatures are
   `printer_sync.temperatures()`, so a tag load and a menu load agree. It imports the codec,
   so nothing in the poll loop may import it; a test checks that `app.py` and `__main__.py`
-  import neither `cbor2` nor `aioesphomeapi`.
+  import neither `cbor2` nor `aioesphomeapi`, nor the modules that need them.
+- `tagsteps.py` holds the tag station's steps: `TagSteps.scan()`, `import_tag()`,
+  `attach()` and `write()`, over a `TagStation` and a `Spoolman` with a `uuid_field`. Every
+  decision is here, and `script/tagstation.py` holds only the options, the prompts and the
+  printing. A step asks its questions through a callable it's given, and returns a frozen
+  result whose `str()` is its message and whose `ok` sets the exit status; a question is a
+  frozen record too, so the unit suite covers its wording. A step lets each
+  `ServiceError`, `ImageError`, `TagError` and `CannotTag` through, and `describe_error()`
+  words it. Each step changes Spoolman in an order a rerun completes, which "After a
+  failure" in the README lists: keep that order. A write makes every check and asks
+  before its first change. The steps import the codec and the station client, so the
+  poll loop mustn't import them either.
 
 The clients, `prusalink.py`, `spoolman.py`, and `tagstation.py`, raise the `ServiceError`
 hierarchy in `errors.py`. The PrusaLink client also raises `NoFilamentEndpoint` when the
@@ -115,7 +127,8 @@ firmware has no filament endpoint or no usage counters, and `PrinterBridge.read(
 it separately. The Spoolman client also has the Spoolman steps of the tag station, which
 the poll loop doesn't call: `detail()` reads a `SpoolDetail`, `version()` reads Spoolman's
 version, `set_used_weight()`, `spools_with_uuid()` looks a UUID up among every spool,
-archived ones included, `link_tag()` links a chip's UID to a spool, and `scan_tag()` sends
+archived ones included, `tag_holder()` finds the spool and the filament that hold a UID,
+`link_tag()` links a chip's UID to a spool, and `scan_tag()` sends
 a tag image to Spoolman's scan route and returns a `ScanAnswer`. On the tag routes a 409
 raises `TagTaken`, which names the holder, and a Spoolman older than 0.27.0, which has no
 tag routes, raises `TagsUnsupported` rather than `NotFound`. `tagstation.py` is the client for the tag station, the NFC reader in

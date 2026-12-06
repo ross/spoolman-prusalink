@@ -173,6 +173,18 @@ def parse_detail(
     )
 
 
+def normalize_uid(uid: str) -> str:
+    """A chip's UID as Spoolman stores it: uppercase hex, with no separators."""
+    return re.sub(r"[\s:_.-]", "", uid).upper()
+
+
+def _holds(data: object, uid: str) -> bool:
+    """Whether a spool or filament from Spoolman's answer has the tag `uid`."""
+    return isinstance(data, dict) and any(
+        isinstance(t, dict) and t.get("uid") == uid for t in data.get("tags") or ()
+    )
+
+
 def with_uuid(spools: Iterable[Spool], value: str) -> list[Spool]:
     """The spools whose instance UUID is `value`, ignoring case."""
     return [s for s in spools if (s.instance_uuid or "").lower() == value.lower()]
@@ -242,6 +254,11 @@ class Spoolman:
             base_url=url.rstrip("/"), timeout=timeout, transport=transport
         )
 
+    @property
+    def uuid_field(self) -> str | None:
+        """The extra field that holds a spool's instance UUID, if the client has one."""
+        return self._uuid_field
+
     async def aclose(self) -> None:
         await self._client.aclose()
 
@@ -301,6 +318,25 @@ class Spoolman:
             self._client, "PATCH", f"/api/v1/spool/{spool_id}", json={"used_weight": grams}
         )
         check(resp)
+
+    async def tag_holder(self, uid: str) -> tuple[int | None, int | None]:
+        """Return the spool and the filament that the tag `uid` is linked to, either or both
+        None. The spool may be archived.
+
+        A Spoolman older than 0.27.0 has no tags, and ignores the filter, so it lists every
+        spool and filament and none matches.
+        """
+        normal = normalize_uid(uid)
+        found: list[int | None] = []
+        for path, params in (
+            ("/api/v1/spool", {"tag": uid, "allow_archived": "true"}),
+            ("/api/v1/filament", {"tag": uid}),
+        ):
+            resp = await send(self._client, "GET", path, params=params)
+            check(resp)
+            with parsing(f"Spoolman's {path.rsplit('/', 1)[1]}s with tag {uid}"):
+                found.append(next((int(d["id"]) for d in resp.json() if _holds(d, normal)), None))
+        return found[0], found[1]
 
     async def link_tag(self, spool_id: int, uid: str, tag_format: str | None = None) -> str:
         """Link a chip's UID to a spool as a Spoolman tag. Returns the UID as Spoolman

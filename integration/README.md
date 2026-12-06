@@ -266,6 +266,10 @@ end Status.
 | M11 | `test_tag_steps.py::test_m11_import_a_factory_tag` | Import: Spoolman creates and links the spool once, then takes its used weight and UUID. |
 | M11 | `test_tag_steps.py::test_m11_spools_with_uuid_finds_an_archived_spool` | The UUID lookup finds a spool that's archived, which Spoolman's list leaves out. |
 | M12 | `test_tag_steps.py::test_m12_extra_field_that_is_not_registered_is_refused` | A value for an extra field Spoolman doesn't have is refused with a 400. |
+| M13 | `test_tag_station.py::test_m13_import_finishes_one_that_stopped_after_the_create` | An import stopped after the create: a rerun offers the tag's weight and stores the UUID. |
+| M13 | `test_tag_station.py::test_m13_import_the_factory_tag` | Import: Spoolman creates and links the spool, then the UUID is stored; again, no change. |
+| M14 | `test_tag_station.py::test_m14_attach_a_factory_tag_to_a_hand_made_spool` | Attach: the UID is linked and the tag's UUID stored; a second spool can't take the tag. |
+| M15 | `test_tag_station.py::test_m15_write_a_spool_to_a_blank_tag` | Write: UUID, image and link, and Spoolman's own decoder reads the image as the spool. |
 | K1 | `test_swaps.py::test_k1_claim_handled_once_when_clearing_fails` | Clearing a claim's box fails: the claim is handled once, and the failure logged once. |
 | K1 | `test_swaps.py::test_k1_claim_ticked_before_the_first_start` | A claim already ticked at the first start: the spool is the baseline's, the box cleared. |
 | K2 | `test_swaps.py::test_k2_two_claims_in_one_tool` | Two claims in one tool in one poll: the most recently used spool wins, once. |
