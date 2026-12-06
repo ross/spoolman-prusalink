@@ -101,13 +101,30 @@ The decisions are in pure code, and `app.py` does the I/O around them:
   with the new commit's and let that test name the differences. The images the codec is
   tested against are in `tests/fixtures/openprinttag/`, and `tests/fixtures/README.md`
   says where each came from.
+- `tagfields.tag_fields()` is a pure function. It maps a `SpoolDetail` and an instance
+  UUID to the main and aux fields the codec encodes for the tag station's write. It
+  refuses a spool that lacks a field the printer needs with `CannotTag`, which names every
+  such field at once, and it never makes up a value Spoolman lacks, except the
+  temperatures. Those are `printer_sync.temperatures()`, which gives the preset's values
+  when Spoolman has none. A material that's a printer preset goes on the tag in the
+  preset's spelling, upper case, so a tag load and a menu load give the printer the same
+  filament. It imports the codec,
+  so nothing in the poll loop may import it; a test checks that `app.py` and `__main__.py`
+  import neither `cbor2` nor `aioesphomeapi`.
 
 The clients, `prusalink.py`, `spoolman.py`, and `tagstation.py`, raise the `ServiceError`
 hierarchy in `errors.py`. The PrusaLink client also raises `NoFilamentEndpoint` when the
 firmware has no filament endpoint or no usage counters, and `PrinterBridge.read()` catches
-it separately. `tagstation.py` is the client for the tag station, the NFC reader in
-`esphome/`. It needs the `station` extra, which installs `aioesphomeapi` and `cbor2`, and
-the poll loop doesn't use it yet. See `docs/nfc-tags.md`. The rest of the bridge never
+it separately. The Spoolman client also has the Spoolman steps of the tag station, which
+the poll loop doesn't call: `detail()` reads a `SpoolDetail`, `version()` reads Spoolman's
+version, `set_used_weight()` sets a spool's used weight, `spools_with_uuid()` looks a UUID
+up among every spool, archived ones included, `link_tag()` links a chip's UID to a spool,
+and `scan_tag()` sends a tag image to Spoolman's scan route and returns a `ScanAnswer`. On
+the tag routes a 409 raises `TagTaken`, which names the holder, and a Spoolman older than
+0.27.0, which has no tag routes, raises `TagsUnsupported` rather than `NotFound`.
+`tagstation.py` is the client for the tag station, the NFC reader in `esphome/`. It needs
+the `station` extra, which installs `aioesphomeapi` and `cbor2`, and the poll loop doesn't
+use it yet. See `docs/nfc-tags.md`. The rest of the bridge never
 sees `httpx`, `aioesphomeapi`, or parsing errors, and it doesn't catch broader exceptions,
 so an error from the bridge's own code isn't mistaken for a bad answer. The codec isn't a
 client: it raises its own `TagError`, a `ValueError`, for tag data it can't read or

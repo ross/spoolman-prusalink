@@ -259,6 +259,13 @@ end Status.
 | M7 | `test_spoolman.py::test_m7_density_edit_applies_to_later_charges` | Density edited in Spoolman: later charges use the new one, earlier aren't recalculated. |
 | M8 | `test_tags.py::test_m8_spoolman_reads_an_encoded_tag` | A tag as the station writes it: each field Spoolman reports is what the codec was given. |
 | M8 | `test_tags.py::test_m8_spoolman_reads_the_factory_tag_as_the_codec_does` | The factory tag: Spoolman reads it as the codec does, with the same UUID from a given UID. |
+| M9 | `test_tag_steps.py::test_m9_detail_reads_multi_color_and_falls_back_for_the_tare` | Multi-color colors keep their order, and a cleared spool weight leaves the filament's tare. |
+| M9 | `test_tag_steps.py::test_m9_detail_reads_what_a_tag_needs` | A spool's detail: the vendor, the filament's name, the weights, the tare and the tags. |
+| M9 | `test_tag_steps.py::test_m9_version_is_read` | Spoolman's version is read as numbers, 0.27.1 or later in this suite. |
+| M10 | `test_tag_steps.py::test_m10_link_tag_once_and_refused_for_a_second_spool` | Linking a UID twice to one spool is no change; to a second spool, a 409 names the first. |
+| M11 | `test_tag_steps.py::test_m11_import_a_factory_tag` | Import: Spoolman creates and links the spool once, then takes its used weight and UUID. |
+| M11 | `test_tag_steps.py::test_m11_spools_with_uuid_finds_an_archived_spool` | The UUID lookup finds a spool that's archived, which Spoolman's list leaves out. |
+| M12 | `test_tag_steps.py::test_m12_extra_field_that_is_not_registered_is_refused` | A value for an extra field Spoolman doesn't have is refused with a 400. |
 | K1 | `test_swaps.py::test_k1_claim_handled_once_when_clearing_fails` | Clearing a claim's box fails: the claim is handled once, and the failure logged once. |
 | K1 | `test_swaps.py::test_k1_claim_ticked_before_the_first_start` | A claim already ticked at the first start: the spool is the baseline's, the box cleared. |
 | K2 | `test_swaps.py::test_k2_two_claims_in_one_tool` | Two claims in one tool in one poll: the most recently used spool wins, once. |
