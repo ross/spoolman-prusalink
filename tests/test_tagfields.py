@@ -102,6 +102,9 @@ def test_material_that_isnt_a_preset_takes_spoolmans_temperatures():
         # FLEX is the firmware's preset and no OpenPrintTag type, so only the name is written.
         ("FLEX", "FLEX", None),
         ("flex", "FLEX", None),
+        # PPS and PPA are firmware presets the bridge can't write from the menu.
+        ("pps", "PPS", "PPS"),
+        ("Ppa", "PPA", "PPA"),
         ("PLA-CF", "PLA-CF", None),
         # A material that isn't a preset keeps its case.
         ("Pctg", "Pctg", "PCTG"),

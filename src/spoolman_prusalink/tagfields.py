@@ -19,7 +19,14 @@ from typing import Any
 
 from . import openprinttag as opt
 from .models import SpoolDetail
-from .printer_sync import NAME_LIMIT, CannotSync, preset_for, temperatures
+from .printer_sync import (
+    HT_IDLER_DOOR,
+    NAME_LIMIT,
+    PRESET_ALIASES,
+    PRESETS,
+    CannotSync,
+    temperatures,
+)
 
 # The fields' limits in the specification, in UTF-8 bytes.
 BRAND_LIMIT = 31
@@ -27,6 +34,8 @@ MATERIAL_NAME_LIMIT = 63
 # What the printer takes as a filament's name.
 _PRINTER_NAME = re.compile(rf"[A-Za-z0-9_-]{{1,{NAME_LIMIT}}}")
 _NAME_RULE = f"1 to {NAME_LIMIT} letters, digits, _ or -"
+# Every name the firmware loads with a preset's parameters.
+_FIRMWARE_NAMES = frozenset(PRESETS) | frozenset(PRESET_ALIASES) | HT_IDLER_DOOR
 # Every color after the primary goes in one of these.
 _SECONDARY_COLORS = 5
 
@@ -96,8 +105,10 @@ def tag_fields(
         )
     else:
         # The firmware matches preset names, and the TPU alias, exactly and in upper case. A
-        # material in another case would load from the tag without its preset.
-        if preset_for(spool):
+        # material in another case would load from the tag without its preset. That
+        # includes PPS and PPA, which the bridge's own presets leave out: only their
+        # presets ask for the HT idler door, and no tag field does.
+        if material.upper() in _FIRMWARE_NAMES:
             material = material.upper()
         main["material_abbreviation"] = material
         if material.upper() in opt.MATERIAL_TYPES:
