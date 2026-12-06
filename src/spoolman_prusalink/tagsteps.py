@@ -15,6 +15,7 @@ The poll loop mustn't import this module: it needs the `station` extra's librari
 
 from __future__ import annotations
 
+import math
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -40,6 +41,10 @@ def _version_text(version: tuple[int, ...] | None) -> str:
     return "of an unknown version" if version is None else ".".join(map(str, version))
 
 
+def ignored_weight_text(grams: float) -> str:
+    return f"The tag's consumed weight, {_grams(grams)}, isn't usable and was ignored."
+
+
 def spool_text(spool: Spool) -> str:
     """A spool as a step names it: its ID, its name, where it is, and whether it's archived."""
     where = f"at {spool.location}" if spool.location else "in no location"
@@ -62,7 +67,8 @@ class TagContents:
     name: str | None = None
     nominal_weight: float | None = None
     actual_weight: float | None = None
-    consumed_weight: float | None = None
+    consumed_weight: float | None = None  # Only a usable one: finite and at least 0.
+    ignored_weight: float | None = None  # The tag's consumed weight when it isn't usable.
     write_protection: str | None = None
 
     @classmethod
@@ -70,6 +76,17 @@ class TagContents:
         main = tag.main
         material = main.get("material_type", main.get("material_abbreviation"))
         protection = main.get("write_protection")
+        if "write_protection" in tag.invalid_main:
+            # A value the decoder set aside is one the printer ignores, but the tag may mean
+            # it as protection, so the station doesn't write the tag.
+            protection = f"unreadable: {tag.invalid_main['write_protection']!r}"
+        consumed = tag.aux.get("consumed_weight")
+        usable = (
+            isinstance(consumed, int | float)
+            and not isinstance(consumed, bool)
+            and math.isfinite(consumed)
+            and consumed >= 0
+        )
         return cls(
             uuid=str(opt.instance_uuid(tag, uid)),
             derived="instance_uuid" not in main,
@@ -78,7 +95,8 @@ class TagContents:
             name=main.get("material_name"),
             nominal_weight=main.get("nominal_netto_full_weight"),
             actual_weight=main.get("actual_netto_full_weight"),
-            consumed_weight=tag.aux.get("consumed_weight"),
+            consumed_weight=consumed if usable else None,
+            ignored_weight=None if usable or consumed is None else consumed,
             write_protection=None if protection is None else str(protection),
         )
 
@@ -104,6 +122,8 @@ class TagContents:
         lines.append(f"  full weight: {', '.join(weights) or 'none'}")
         used = self.consumed_weight
         lines.append(f"  consumed weight: {_grams(used) if used is not None else 'none'}")
+        if self.ignored_weight is not None:
+            lines.append(f"  {ignored_weight_text(self.ignored_weight)}")
         if self.protected:
             lines.append(f"  write protection: {self.write_protection}")
         return "\n".join(lines)
@@ -154,15 +174,16 @@ class SetUsedWeight:
 @dataclass(frozen=True)
 class Overwrite:
     """Whether to write over a tag that isn't blank. `contents` is None for a tag that
-    isn't an OpenPrintTag."""
+    doesn't decode, and `reason` says why."""
 
     uid: str
     spool_id: int
     contents: TagContents | None
+    reason: str | None = None
 
     def __str__(self) -> str:
         if self.contents is None:
-            what = "It isn't an OpenPrintTag."
+            what = "It isn't an OpenPrintTag" + (f": {self.reason}." if self.reason else ".")
         else:
             what = f"It's an OpenPrintTag:\n{self.contents}"
         return f"Tag {self.uid} isn't blank. {what}\nWrite spool {self.spool_id} over it?"
@@ -305,12 +326,15 @@ class Created:
     spool_id: int
     uuid: str
     used_weight: float | None
+    ignored_weight: float | None = None  # The tag's consumed weight, when it isn't usable.
     ok = True
 
     def __str__(self) -> str:
         lines = [f"Spoolman created spool {self.spool_id} for tag {self.uid} and linked the tag."]
         if self.used_weight is not None:
             lines.append(f"Set its used weight to {_grams(self.used_weight)}, from the tag.")
+        if self.ignored_weight is not None:
+            lines.append(ignored_weight_text(self.ignored_weight))
         lines.append(f"Stored instance UUID {self.uuid} on it.")
         return "\n".join(lines)
 
@@ -346,7 +370,9 @@ class NotCreated:
             if self.decoded
             else "It couldn't read the tag's payload, or it refused the tag's values."
         )
-        return f"Spoolman created no spool for tag {self.uid}. {why} Nothing changed."
+        return (
+            f"Spoolman created no spool for tag {self.uid}. {why} No spool was created or changed."
+        )
 
 
 @dataclass(frozen=True)
@@ -355,7 +381,7 @@ class NoSuchSpool:
     ok = False
 
     def __str__(self) -> str:
-        return f"Spoolman has no spool {self.spool_id}. Nothing changed."
+        return f"Spoolman has no spool {self.spool_id}. No spool or tag was changed."
 
 
 @dataclass(frozen=True)
@@ -411,7 +437,7 @@ class Declined:
     ok = False
 
     def __str__(self) -> str:
-        return "Declined. Nothing changed."
+        return "Declined. No spool or tag was changed."
 
 
 @dataclass(frozen=True)
@@ -425,6 +451,7 @@ class Attached:
     stored: bool  # False when the spool already had the tag's UUID.
     link: Link
     used_weight: float | None = None  # The used weight set from the tag, if it was.
+    ignored_weight: float | None = None  # The tag's consumed weight, when it isn't usable.
     ok = True
 
     def __str__(self) -> str:
@@ -437,6 +464,8 @@ class Attached:
             lines.append(f"Stored instance UUID {self.uuid} on it.")
         if self.used_weight is not None:
             lines.append(f"Set its used weight to {_grams(self.used_weight)}, from the tag.")
+        if self.ignored_weight is not None:
+            lines.append(ignored_weight_text(self.ignored_weight))
         return "\n".join(lines)
 
 
@@ -620,7 +649,7 @@ class TagSteps:
             if used is not None:
                 await self._spoolman.set_used_weight(answer.spool_id, used)
             await self._spoolman.set_extra(answer.spool_id, self._key, contents.uuid)
-            return Created(read.uid, answer.spool_id, contents.uuid, used)
+            return Created(read.uid, answer.spool_id, contents.uuid, used, contents.ignored_weight)
         if answer.spool_id is not None:
             return await self._attach_linked(read.uid, answer.spool_id, contents)
         if answer.filament_id is not None:
@@ -648,7 +677,9 @@ class TagSteps:
                 await self._spoolman.set_used_weight(spool_id, used)
                 weight = used
         await self._spoolman.set_extra(spool_id, self._key, contents.uuid)
-        return Attached(uid, spool_id, contents.uuid, old, True, Link.ALREADY, weight)
+        return Attached(
+            uid, spool_id, contents.uuid, old, True, Link.ALREADY, weight, contents.ignored_weight
+        )
 
     async def attach(self, spool_id: int) -> AttachResult:
         """Give a spool already in Spoolman the tag: link its UID, then store its instance
@@ -691,8 +722,8 @@ class TagSteps:
         A tag that isn't blank is written only with `overwrite`, and then only after a
         question that shows what's on it. A tag that already holds the spool's image, byte
         for byte, isn't written again, so a rerun after a failed link only links. A tag
-        that says it's write-protected is never written. Every check and the question come
-        before the first change.
+        that decodes and says it's write-protected is never written. Every check and the
+        question come before the first change.
         """
         read = await self._read()
         if read is None:
@@ -715,7 +746,7 @@ class TagSteps:
         if not read.blank and not same:
             if not overwrite:
                 return NotBlank(read.uid, contents)
-            question = Overwrite(read.uid, spool_id, contents)
+            question = Overwrite(read.uid, spool_id, contents, read.reason)
             if not self._ask(question):
                 return Declined(question)
         # The UUID goes on the spool first, so a tag never carries a UUID Spoolman lacks.

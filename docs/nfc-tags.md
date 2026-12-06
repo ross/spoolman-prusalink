@@ -180,7 +180,7 @@ with no names, and the decoder accepts it.
 | Field | Why |
 | --- | --- |
 | `brand_name`, and `material_name` or `gtin` | The firmware derives the material and package UUIDs from them when the tag doesn't store those UUIDs. The bridge recognizes a tag load by those UUIDs, not by the instance UUID. Without them the bridge sees a menu load and writes over the tag's values. |
-| `material_type` or `material_abbreviation`, as a name the printer can set | The printer uses it as the filament's name. The printer applies the tag only when it can set the name, and either the name is a preset's or no temperature below is missing. Otherwise the load stops at the tag's detail screen. |
+| `material_type` or `material_abbreviation`, as a name the printer can set | The printer uses it as the filament's name. The printer applies the tag only when it can set the name, and either the name is a preset's or no temperature below is missing. Otherwise the load stops at the tag's detail screen. As read in the firmware source, that holds for builds without the HT hotend option; [What isn't verified](#what-isnt-verified) has the Core One and Core One L case. |
 | `min_print_temperature`, `max_print_temperature`, `min_bed_temperature`, `max_bed_temperature`, and `preheat_temperature` | For a name that isn't a preset's, the load needs them. For every tag, the printer shows and uses the tag's values, not Spoolman's. |
 | `primary_color` | The printer shows the tag's color, not Spoolman's. |
 | `nominal_netto_full_weight` or `actual_netto_full_weight` | Without a full weight the printer can't track usage. It warns and stops tracking. |
@@ -635,8 +635,8 @@ These are inferred or untested:
 - On Core One and Core One L builds, a tag whose name isn't a preset's
   may always stop at the tag's detail screen, whatever temperatures it
   carries. Those builds start `requires_ht_idler_door` as missing, and no
-  tag field sets it. That's read in the firmware source at `7d9a6f1`,
-  and it contradicts "or no temperature below is missing" in
+  tag field sets it. That's read in the firmware source at `7d9a6f1`.
+  It qualifies "or no temperature below is missing" in
   [What a tag must carry](#what-a-tag-must-carry). Workstream 5 is the
   check.
 - The scan, import, attach, and write commands haven't run against the

@@ -173,6 +173,8 @@ class FakeSpoolman:
             unknown = [k for k in body.get("extra", {}) if k not in known]
             if self.strict_extra and unknown:
                 return httpx.Response(400, json={"message": f"Unknown extra field {unknown[0]}."})
+            if body.get("used_weight") is not None and body["used_weight"] < 0:
+                return httpx.Response(422, json={"detail": "used_weight must be at least 0"})
             if "used_weight" in body:
                 self.spools[spool_id]["used_weight"] = body["used_weight"]
                 self.writes.append(("used_weight", spool_id, body["used_weight"]))

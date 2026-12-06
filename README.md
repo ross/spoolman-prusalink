@@ -691,7 +691,7 @@ has no instance UUID, it gives it one in Spoolman before it writes anything
 to the tag, so a tag never carries a UUID that Spoolman lacks. It writes
 the image, with the tag's consumed weight set from the spool's used weight,
 reads the tag back and compares it, and then links the chip's UID to the
-spool.
+spool. A blank tag is one whose bytes the reader holds are all zero.
 
 `write` refuses, with nothing changed:
 
@@ -701,12 +701,17 @@ spool.
   the printer can take as a name (1 to 7 letters, digits, `_` or `-`), a
   color, a weight of filament, and temperatures for a material that isn't
   a printer preset. Without these, the printer treats the tag as a menu
-  load, stops at the tag's detail screen, or stops tracking usage.
+  load, stops at the tag's detail screen, or stops tracking usage. On a
+  Core One or Core One L, a tag whose material isn't a preset may stop at
+  the detail screen whatever temperatures it carries. That's read in the
+  firmware source, and it hasn't been seen on a printer.
 - A tag that isn't blank, unless you pass `--overwrite`. With it, the
   script shows what's on the tag, its brand, material name and instance
-  UUID or that it isn't an OpenPrintTag, and asks before it writes. A tag
+  UUID, or why it isn't an OpenPrintTag, and asks before it writes. A tag
   that already holds the spool's image, byte for byte, is no overwrite.
-- A tag that says it's write-protected.
+- A tag that decodes and says it's write-protected, or has a protection
+  value the station can't read. A tag that doesn't decode is read as not
+  protected, so the question shows why it doesn't decode.
 - A chip whose UID another spool or a filament holds in Spoolman.
 
 Don't write over a factory tag. `import` and `attach` never write to the
@@ -718,10 +723,14 @@ it as a tag that isn't blank.
 
 Each question shows `[y/N]` and defaults to no. When stdin isn't a
 terminal, a question isn't asked: the answer is no, and the output says so.
-`--yes` answers yes to every question, including the one before an
-overwrite. A command that does what you asked exits with 0, and that
-includes a `scan` that finds no tag. A refusal, a declined question, or an
-error exits with 1.
+`--yes` answers yes to the attach and used-weight questions. It never
+answers the one before an overwrite: writing over a tag that isn't blank
+needs `--overwrite` and a yes that you type at a terminal. `--host` and
+`--key` go before the command, as in `script/tag-station --host
+tag-station.local write 42`. A command that does what you asked exits with
+0, and that includes a `scan` that finds no tag. A refusal, a declined
+question, or an error exits with 1. A usage error, such as a missing
+argument, exits with 2.
 
 ### After a failure
 
@@ -751,8 +760,16 @@ reads it back, and refuses a tag that isn't blank unless you pass
 
 ### Limits
 
+- `scan`, `import`, `attach` and `write` have run on a fake device against
+  Spoolman 0.27.1, and not yet on the station. Only the raw image write
+  has run on the device.
 - No tag the station has written has been read by a printer or by the
   Prusa app yet.
+- On a Core One or Core One L, a tag whose material isn't a preset may stop
+  at the printer's detail screen whatever temperatures it carries. That's
+  read in the firmware source, and it hasn't been seen on a printer.
+- A consumed weight on a tag that isn't a number of at least 0 is ignored,
+  and the output says so.
 - The bridge doesn't assign a spool from its tag. Assign the spool to the
   tool's Spoolman location before you load it from the tag (see
   [docs/nfc-tags.md](docs/nfc-tags.md#loading-a-tagged-spool)).

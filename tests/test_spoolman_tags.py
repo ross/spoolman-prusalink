@@ -380,6 +380,18 @@ async def test_tag_holder_on_a_spoolman_without_tags_finds_nothing():
     await sm.aclose()
 
 
+async def test_tag_holder_filters_the_list_itself():
+    """A Spoolman before 0.27.0 ignores the filter and lists every spool and filament,
+    here with tags of other chips."""
+
+    def handle(request):
+        return httpx.Response(200, json=[{"id": 9, "tags": [{"uid": "E0BB"}]}, {"id": 10}])
+
+    sm = Spoolman("http://spoolman", transport=httpx.MockTransport(handle))
+    assert await sm.tag_holder("e0:aa") == (None, None)
+    assert await sm.tag_holder("e0:bb") == (9, 9)
+
+
 async def test_tag_holder_sends_the_filter():
     seen = []
 
@@ -515,4 +527,13 @@ async def test_strict_fake_refuses_an_extra_field_that_isnt_registered():
     await sm.ensure_field("instance_uuid", "Instance UUID")
     await sm.set_extra(7, "instance_uuid", "x")
     assert fake.spools[7]["extra"]["instance_uuid"] == '"x"'
+    await sm.aclose()
+
+
+async def test_the_fake_refuses_a_negative_used_weight_as_spoolman_does():
+    fake = FakeSpoolman([spool(7)])
+    sm = client(fake)
+    with pytest.raises(Rejected):
+        await sm.set_used_weight(7, -1.0)
+    assert fake.spools[7].get("used_weight") != -1.0
     await sm.aclose()

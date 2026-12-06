@@ -55,6 +55,7 @@ NORMAL_UID = UID.replace("-", "")
 DERIVED = str(opt.derive_instance_uuid(UID))
 OTHER = "0c6b9a4e-58b4-4d39-9d0e-3c6f0e0b2a17"
 BLANK = bytes(8)
+NOT_A_TAG = b"\xe1\x40\x27\x01\x03\x00\xfe"
 
 
 class Answers:
@@ -127,6 +128,24 @@ def image(consumed: float | None = None, instance: str | None = None, **main) ->
     if instance is not None:
         fields["instance_uuid"] = uuid.UUID(instance)
     return opt.encode(fields, {} if consumed is None else {"consumed_weight": consumed})
+
+
+def bent(half: str, **main) -> bytes:
+    """An image whose aux consumed weight, 1.5 g, is replaced by the half float `half`."""
+    good = image(consumed=1.5, **main)
+    old = bytes.fromhex("f93e00")
+    assert good.count(old) == 1
+    return good.replace(old, bytes.fromhex("f9" + half))
+
+
+def with_protection(value: str, **main) -> bytes:
+    """An image whose write protection is the raw CBOR value `value`."""
+    good = image(write_protection="irreversible", **main)
+    assert good.count(bytes.fromhex("0d01")) == 1
+    return good.replace(bytes.fromhex("0d01"), bytes.fromhex("0d" + value))
+
+
+UNUSABLE = [("nan", "7e00", "nan g"), ("infinity", "7c00", "inf g"), ("negative", "bc00", "-1 g")]
 
 
 # TagSteps
@@ -299,6 +318,48 @@ async def test_import_of_a_uuid_on_two_spools_is_an_error():
     assert rig.fake.scans == []
 
 
+@pytest.mark.parametrize(("name", "half", "grams"), UNUSABLE)
+async def test_import_ignores_a_consumed_weight_that_is_not_usable(name, half, grams):
+    rig = Rig(bent(half))
+    result = await rig.steps.import_tag()
+    assert isinstance(result, Created) and result.ok
+    assert result.used_weight is None
+    assert f"The tag's consumed weight, {grams}, isn't usable and was ignored." in str(result)
+    assert rig.fake.spools[1]["used_weight"] == 0.0
+    assert rig.uuid(1) == DERIVED
+    assert [w[0] for w in rig.fake.writes] == ["field", "created", "patch"]
+
+
+@pytest.mark.parametrize(("name", "half", "grams"), UNUSABLE)
+async def test_import_of_a_linked_spool_ignores_a_consumed_weight_that_is_not_usable(
+    name, half, grams
+):
+    rig = Rig(bent(half), [linked(7)], True)
+    rig.register()
+    result = await rig.steps.import_tag()
+    assert isinstance(result, Attached) and result.used_weight is None
+    assert len(rig.ask.questions) == 1  # The weight isn't offered.
+    assert f"The tag's consumed weight, {grams}, isn't usable and was ignored." in str(result)
+    assert rig.uuid(7) == DERIVED
+
+
+@pytest.mark.parametrize(("name", "half", "grams"), UNUSABLE)
+async def test_scan_says_a_consumed_weight_that_is_not_usable_was_ignored(name, half, grams):
+    rig = Rig(bent(half))
+    result = await rig.steps.scan()
+    assert isinstance(result, Unknown)
+    assert result.contents.consumed_weight is None
+    assert "  consumed weight: none\n" in str(result)
+    assert f"  The tag's consumed weight, {grams}, isn't usable and was ignored." in str(result)
+
+
+async def test_a_usable_consumed_weight_is_kept_and_zero_is_usable():
+    rig = Rig(image(consumed=0.0))
+    result = await rig.steps.import_tag()
+    assert result == Created(UID, 1, DERIVED, 0.0)
+    assert "ignored" not in str(result)
+
+
 def linked(id: int, used: float = 0.0, instance: str | None = None) -> dict:
     """A spool that Spoolman links the station's tag to."""
     data = spool(id)
@@ -348,7 +409,7 @@ async def test_import_of_a_linked_spool_declined_changes_nothing():
     result = await rig.steps.import_tag()
     assert isinstance(result, Declined)
     assert not result.ok
-    assert str(result) == "Declined. Nothing changed."
+    assert str(result) == "Declined. No spool or tag was changed."
     assert result.question == rig.ask.questions[0]
     assert rig.changes == [] and rig.uuid(7) is None
 
@@ -395,7 +456,7 @@ async def test_import_of_a_linked_spool_deleted_since_the_scan():
     rig.spoolman._client._transport = httpx.MockTransport(handle)
     result = await rig.steps.import_tag()
     assert result == NoSuchSpool(7)
-    assert str(result) == "Spoolman has no spool 7. Nothing changed."
+    assert str(result) == "Spoolman has no spool 7. No spool or tag was changed."
 
 
 async def test_import_of_a_uid_on_a_filament_stops():
@@ -731,7 +792,8 @@ async def test_write_over_a_tag_that_is_not_an_openprinttag_says_so():
     result = await rig.steps.write(7, overwrite=True)
     assert isinstance(result, Written)
     assert str(rig.ask.questions[0]) == (
-        f"Tag {UID} isn't blank. It isn't an OpenPrintTag.\nWrite spool 7 over it?"
+        f"Tag {UID} isn't blank. It isn't an OpenPrintTag: the NDEF message has no "
+        "application/vnd.openprinttag record.\nWrite spool 7 over it?"
     )
     assert read_back(rig).main["instance_uuid"] == uuid.UUID(rig.uuid(7))
 
@@ -753,6 +815,44 @@ async def test_write_never_writes_a_write_protected_tag():
     assert "write-protected (irreversible)" in str(result)
     assert "  write protection: irreversible" in str(result.contents)
     assert rig.changes == []
+
+
+@pytest.mark.parametrize("value", ["irreversible", "protect_page_unlockable"])
+async def test_write_never_writes_a_tag_with_any_write_protection(value):
+    rig = Rig(image(write_protection=value), [writable()])
+    result = await rig.steps.write(7, overwrite=True)
+    assert isinstance(result, WriteProtected)
+    assert f"write-protected ({value})" in str(result)
+    assert rig.changes == [] and rig.ask.questions == []
+
+
+async def test_write_writes_a_tag_that_says_no_write_protection():
+    rig = Rig(image(write_protection="no"), [writable()], True)
+    assert isinstance(await rig.steps.write(7, overwrite=True), Written)
+
+
+@pytest.mark.parametrize(("value", "shown"), [("f5", "unreadable: True"), ("07", "7")])
+async def test_write_never_writes_a_tag_whose_write_protection_the_table_does_not_read(
+    value, shown
+):
+    """A value of the wrong type, or a number the table doesn't know, may still mean
+    protection, so the station keeps off the tag."""
+    rig = Rig(with_protection(value), [writable()])
+    result = await rig.steps.write(7, overwrite=True)
+    assert isinstance(result, WriteProtected)
+    assert f"write-protected ({shown})" in str(result)
+    assert rig.changes == [] and rig.ask.questions == []
+
+
+async def test_write_over_a_tag_that_does_not_decode_shows_why():
+    rig = Rig(NOT_A_TAG, [writable()], False)
+    result = await rig.steps.write(7, overwrite=True)
+    assert isinstance(result, Declined)
+    (question,) = rig.ask.questions
+    with pytest.raises(opt.TagError) as raised:
+        opt.decode(NOT_A_TAG)
+    reason = str(raised.value)
+    assert f"It isn't an OpenPrintTag: {reason}.\nWrite spool 7 over it?" in str(question)
 
 
 async def test_write_of_a_tag_that_already_holds_the_image_only_links():
@@ -973,3 +1073,93 @@ def test_script_settings_come_from_its_own_names(monkeypatch):
     monkeypatch.setenv(script.URL_ENV, "http://mine")
     assert script.setting(None, script.URL_ENV, "--spoolman-url", "x") == "http://mine"
     assert script.setting("http://given", script.URL_ENV, "--spoolman-url", "x") == "http://given"
+
+
+def test_script_asks_a_terminal_and_defaults_to_no(monkeypatch, capsys):
+    script = load_script()
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    question = SetUsedWeight(7, 4.0)
+    for typed, answer in [
+        ("y", True),
+        ("yes", True),
+        (" YES ", True),
+        ("n", False),
+        ("", False),
+        ("sure", False),
+    ]:
+        monkeypatch.setattr("builtins.input", lambda prompt, typed=typed: typed)
+        assert script.asker(False)(question) is answer, typed
+    monkeypatch.setattr("builtins.input", lambda prompt: (_ for _ in ()).throw(EOFError()))
+    assert script.asker(False)(question) is False
+
+
+@pytest.mark.parametrize(("ok", "status"), [(True, 0), (False, 1)])
+def test_script_exits_with_the_results_status(monkeypatch, ok, status):
+    script = load_script()
+
+    async def run(args):
+        return ok
+
+    monkeypatch.setattr(script, "run", run)
+    monkeypatch.setattr("sys.argv", ["tag-station", "scan"])
+    with pytest.raises(SystemExit) as raised:
+        script.main()
+    assert raised.value.code == status
+
+
+def test_script_exits_with_one_line_for_an_error_a_step_lets_through(monkeypatch):
+    script = load_script()
+
+    async def run(args):
+        raise Unreachable("down")
+
+    monkeypatch.setattr(script, "run", run)
+    monkeypatch.setattr("sys.argv", ["tag-station", "scan"])
+    with pytest.raises(SystemExit, match="Unreachable: down"):
+        script.main()
+
+
+async def test_script_names_the_option_for_a_url_that_is_not_valid(monkeypatch):
+    script = load_script()
+    args = script.parser().parse_args(["scan", "--uuid-field", "f", "--spoolman-url", "http://h:p"])
+    with pytest.raises(SystemExit) as raised:
+        await script.step(None, args)
+    message = str(raised.value)
+    assert "--spoolman-url" in message and script.URL_ENV in message
+    assert "\n" not in message
+
+
+async def test_script_reports_a_file_it_cannot_use_in_one_line(tmp_path):
+    script = load_script()
+    station = FakeStation(FACTORY)
+    client = TagStation(
+        "tag-station.local",
+        KEY,
+        client=station,
+        sleep=station.sleep,
+        clock=station.monotonic,
+    )
+    args = script.parser().parse_args(["read-image", "--save", str(tmp_path / "no" / "x.bin")])
+    with pytest.raises(SystemExit, match=r"^Can't save to .*x\.bin: ") as raised:
+        await script.read_image(client, args)
+    assert "\n" not in str(raised.value)
+    args = script.parser().parse_args(["write-image", str(tmp_path / "missing.bin")])
+    with pytest.raises(SystemExit, match=r"^Can't read .*missing\.bin: "):
+        await script.write_image(client, args)
+
+
+def test_script_yes_never_answers_the_overwrite_question(monkeypatch, capsys):
+    script = load_script()
+    overwrite = Overwrite(UID, 7, None)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
+    assert script.asker(True)(overwrite) is False
+    out = capsys.readouterr().out
+    assert "Not asked: stdin isn't a terminal" in out and "--yes" not in out
+    assert script.asker(True)(SetUsedWeight(7, 4.0)) is True
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "")
+    assert script.asker(True)(overwrite) is False
+    assert asked == ["[y/N] "]
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    assert script.asker(True)(overwrite) is True

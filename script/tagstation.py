@@ -15,12 +15,14 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+import httpx
+
 from spoolman_prusalink.errors import ServiceError
 from spoolman_prusalink.openprinttag import TagError
 from spoolman_prusalink.spoolman import Spoolman
 from spoolman_prusalink.tagfields import CannotTag
 from spoolman_prusalink.tagstation import ImageError, TagStation
-from spoolman_prusalink.tagsteps import Question, TagSteps, describe_error
+from spoolman_prusalink.tagsteps import Overwrite, Question, TagSteps, describe_error
 
 SECRETS = Path(__file__).resolve().parent.parent / "esphome" / "secrets.yaml"
 KEY_LINE = re.compile(r"""^api_encryption_key:\s*["']?([^"'\s#]+)""", re.MULTILINE)
@@ -47,16 +49,18 @@ def setting(given: str | None, env: str, option: str, what: str) -> str:
 
 
 def asker(yes: bool) -> Callable[[Question], bool]:
-    """Ask on the terminal, defaulting to no. With `yes`, answer yes without asking. When
-    stdin isn't a terminal, answer no and say the question wasn't asked."""
+    """Ask on the terminal, defaulting to no. With `yes`, answer yes without asking, except
+    to an `Overwrite`, which only a typed yes at a terminal answers. When stdin isn't a
+    terminal, answer no and say the question wasn't asked."""
 
     def ask(question: Question) -> bool:
         print(question)
-        if yes:
+        if yes and not isinstance(question, Overwrite):
             print("[y/N] y (--yes)")
             return True
         if not sys.stdin.isatty():
-            print("[y/N] Not asked: stdin isn't a terminal, so the answer is no. Pass --yes.")
+            hint = "" if isinstance(question, Overwrite) else " Pass --yes."
+            print(f"[y/N] Not asked: stdin isn't a terminal, so the answer is no.{hint}")
             return False
         try:
             answer = input("[y/N] ")
@@ -76,13 +80,19 @@ async def read_image(station: TagStation, args: argparse.Namespace) -> bool:
     for i in range(0, len(reading.memory), 16):
         print(f"{i:04x}  {reading.memory[i : i + 16].hex(' ')}")
     if args.save:
-        Path(args.save).write_bytes(reading.memory)
+        try:
+            Path(args.save).write_bytes(reading.memory)
+        except OSError as e:
+            sys.exit(f"Can't save to {args.save}: {e.strerror or e}")
         print(f"Saved to {args.save}")
     return True
 
 
 async def write_image(station: TagStation, args: argparse.Namespace) -> bool:
-    image = Path(args.file).read_bytes()
+    try:
+        image = Path(args.file).read_bytes()
+    except OSError as e:
+        sys.exit(f"Can't read {args.file}: {e.strerror or e}")
     reading = await station.read()
     if reading is None:
         sys.exit("No tag on the reader")
@@ -96,7 +106,10 @@ async def write_image(station: TagStation, args: argparse.Namespace) -> bool:
 async def step(station: TagStation, args: argparse.Namespace) -> bool:
     url = setting(args.spoolman_url, URL_ENV, "--spoolman-url", "Spoolman URL")
     field = setting(args.uuid_field, FIELD_ENV, "--uuid-field", "UUID field")
-    spoolman = Spoolman(url, uuid_field=field)
+    try:
+        spoolman = Spoolman(url, uuid_field=field)
+    except httpx.InvalidURL as e:
+        sys.exit(f"The Spoolman URL {url!r} isn't valid ({e}): fix --spoolman-url or {URL_ENV}.")
     try:
         steps = TagSteps(station, spoolman, asker(args.yes))
         if args.step == "scan":
@@ -138,7 +151,11 @@ def parser() -> argparse.ArgumentParser:
             "--uuid-field",
             help=f"the spool extra field for the instance UUID, as the bridge's; else ${FIELD_ENV}",
         )
-        cmd.add_argument("--yes", action="store_true", help="answer yes to every question")
+        cmd.add_argument(
+            "--yes",
+            action="store_true",
+            help="answer yes to every question but the overwrite, which needs a typed yes",
+        )
         cmd.set_defaults(command=step, step=name)
         return cmd
 
@@ -146,7 +163,7 @@ def parser() -> argparse.ArgumentParser:
     spoolman_command("import", "add the tag's spool to Spoolman (Spoolman 0.27.1 or later)")
     attach = spoolman_command("attach", "give the tag to SPOOL, a spool already in Spoolman")
     attach.add_argument("spool", metavar="SPOOL", type=int, help="the spool's ID in Spoolman")
-    write = spoolman_command("write", "write SPOOL to the tag, link it and read it back")
+    write = spoolman_command("write", "write SPOOL to the tag, read it back and link it")
     write.add_argument("spool", metavar="SPOOL", type=int, help="the spool's ID in Spoolman")
     write.add_argument(
         "--overwrite", action="store_true", help="write a tag that isn't blank, after asking"

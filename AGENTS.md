@@ -34,7 +34,7 @@ a fresh clone or worktree needs no setup step.
 | `script/demo` | Runs a Spoolman container, the simulator, and the bridge together. |
 | `script/server` | Runs the bridge with `./config.toml`. `script/server once` polls once and exits. |
 | `script/firmware-check` | Compares the copied firmware tables with the firmware source. |
-| `script/tag-station scan` | Says which spool the tag on the tag station is. `import`, `attach SPOOL` and `write SPOOL [--overwrite]` change Spoolman and the tag; each needs `--spoolman-url` and `--uuid-field` or the script's own environment variables. |
+| `script/tag-station scan` | Says which spool the tag on the tag station is; changes nothing. `import` and `attach SPOOL` change Spoolman. Only `write SPOOL [--overwrite]` writes the tag. `scan` needs `--spoolman-url` and `--uuid-field` too, or the script's own environment variables, as the others do. `--yes` never answers the overwrite question. |
 | `script/tag-station read-image` | Prints the tag's raw memory, and `--save FILE` saves it. `write-image FILE` writes an image to the tag. |
 | `.venv/bin/python -m integration.table --write` | Regenerates the scenario table in `integration/README.md`. |
 
@@ -121,7 +121,7 @@ The decisions are in pure code, and `app.py` does the I/O around them:
   `ServiceError`, `ImageError`, `TagError` and `CannotTag` through, and `describe_error()`
   words it. Each step changes Spoolman in an order a rerun completes, which "After a
   failure" in the README lists: keep that order. A write makes every check and asks
-  before its first change. The steps import the codec and the station client, so the
+  before its first change. It refuses a tag that decodes and says it's write-protected. The steps import the codec and the station client, so the
   poll loop mustn't import them either.
 
 The clients, `prusalink.py`, `spoolman.py`, and `tagstation.py`, raise the `ServiceError`
