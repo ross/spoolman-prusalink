@@ -271,16 +271,22 @@ why.
    none.
 3. For an import, it checks that Spoolman is 0.27.1 or later, and
    refuses if it isn't. It sends the image to Spoolman's scan endpoint
-   with `create: true` (D4). Spoolman answers 200 whether or not it
+   with the format `openprinttag` and `create: true` (D4). Spoolman
+   decodes nothing when the request doesn't name the format. Spoolman answers 200 whether or not it
    created anything, so the tool reads the answer:
    - **`created` is true.** Spoolman made the spool, with its filament
      and vendor, and registered the chip's UID (D7). The tool sets the
      spool's used weight to the tag's `consumed_weight` (D6), so a
      part-used spool arrives with the right remainder.
-   - **The UID is already linked to a spool.** The tool treats it as an
-     attach to that spool, with the confirmation an attach has, and
-     doesn't touch the used weight. A spool linked by hand in Spoolman
-     and an import that stopped after the create both arrive here.
+   - **The UID is already linked to a spool.** Nothing new was created.
+     The tool names the spool it found and asks whether to attach the
+     tag to it, whether or not that spool has a UUID. If you decline, it
+     changes nothing and says so. A spool linked by hand in Spoolman and
+     an import that stopped after the create both arrive here, and the
+     tool can't tell them apart. So when the spool has no instance UUID
+     and no used weight, and the tag has a `consumed_weight`, the tool
+     shows that weight and offers to set it. Otherwise it leaves the
+     used weight alone.
    - **The UID is linked to a filament, or nothing was created.** The
      tool stops and says which. Spoolman creates nothing for a tag that
      isn't FFF, for values it refuses, and for a payload it can't decode.
@@ -299,9 +305,12 @@ material type reuses nothing. The created spool gets the tag's actual
 full weight and the empty spool's weight, and no location, lot number,
 or comment.
 
-An import that stops after step 3 leaves a spool with no instance UUID.
-Run it again: the scan finds the linked spool, and the attach path
-stores the UUID.
+A new spool takes three calls: Spoolman's create, the used weight, and
+the UUID. An import that stops between them leaves a spool with no
+instance UUID, and after a stop before the second call, no used weight
+either. Run the import again in both cases. The scan finds the linked
+spool, the tool offers the used weight when it's missing, and it stores
+the UUID.
 
 The tool writes nothing to a factory tag. Its main region can be
 write-protected, and the specification forbids moving a tag's regions.
@@ -514,7 +523,7 @@ Each workstream ends with something that works without the next one.
 | 1 | Hardware bring-up: the wiring, and the first-stage configuration. | Nothing. | The device reports the UID and the fields of the factory tag on a Prusament spool. |
 | 2 | The local component, its two actions, and the station client. | Workstream 1. | The unit suite covers the station client with a fake device. A developer script in `script/` reads the factory tag's memory and saves it as a test fixture. It writes a copy of that image to a blank tag in two steps and reads the same bytes back. It then writes a 316-byte image with a size byte of `0x28` over that copy, which is a transport check that needs no codec. That write also takes two steps, because the new container claims more than the reader holds. A read of block 79 after the container step, and again after the image, shows it unchanged. The client refuses an image whose capability container overstates the tag (D17). `AGENTS.md` describes the new module and the script. |
 | 3 | The codec, in the bridge's package. | Nothing. | It decodes the firmware's stub tag, the specification's sample tag, the reference utilities' fixtures (D2), and the factory tag's fixture. It derives the instance UUID in the specification's example from that example's UID. In the integration suite, Spoolman's decoder reads its images to the same fields, which needs Spoolman 0.27.1 or later. `AGENTS.md` describes the new module. |
-| 4 | The command line: scan, import, attach, and write, with the Spoolman updates. | Workstreams 2 and 3. | Each command works against the device and a Spoolman. A write reads the tag back and compares it. A write and an attach skip the Spoolman tag on a Spoolman older than 0.27.0, and an import refuses on one older than 0.27.1. The Spoolman steps of a write and an import go where the design table says, and the unit suite covers them. The script, in `script/`, holds only the prompts. The README has a section for the station, and `AGENTS.md` describes the new module and the script. |
+| 4 | The command line: scan, import, attach, and write, with the Spoolman updates. | Workstreams 2 and 3. | Each command works against the device and a Spoolman. A write reads the tag back and compares it. A write and an attach skip the Spoolman tag on a Spoolman older than 0.27.0, and an import refuses on one older than 0.27.1. The Spoolman steps of a write, an import, and an attach go where the design table says, and the unit suite covers them. The script, in `script/`, holds only the prompts. The README has a section for the station, and `AGENTS.md` describes the new module and the script. |
 | 5 | Acceptance on the printer. | Workstream 4. A tag reader fitted to the Core One L (D12). | The station's image matches a Prusa app image of the same data in every field the printer reads. The printer reports the instance UUID that the codec derived for the factory tag. A tag the station wrote goes on a spool that isn't the active one. That spool is assigned to the tool's location and then loaded. It loads on the Core One L as a tag load, the printer tracks usage on it, and the bridge charges the spool with no flag. |
 | 6 | Assigning a scanned spool to a tool. | Workstream 4. D8. For an INDX, workstream 7 of bridge-fixes.md (D11). | A scan at the station moves the spool to a tool's location, and after the next load the bridge charges that spool and writes the printer. |
 | 7 | Upstream. | Workstream 2. D9. | The issue is answered, and the local component is removed or kept. |
