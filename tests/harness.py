@@ -6,7 +6,9 @@ directly, mostly tool 0's counters and filament, and time passes only when the t
 
 import json
 import math
+import re
 from dataclasses import fields, replace
+from datetime import UTC, datetime
 
 import httpx
 
@@ -44,11 +46,37 @@ def levels(caplog, text):
     return [r.levelname for r in caplog.records if text in r.getMessage()]
 
 
+def _version(text):
+    """A Spoolman version as numbers; `unknown` counts as the newest."""
+    return tuple(int(n) for n in text.split(".")) if text != "unknown" else (999,)
+
+
+def _normal_uid(uid):
+    """A UID as Spoolman normalizes it, or None for one it refuses."""
+    text = re.sub(r"[\s:_.-]", "", uid).upper()
+    return text if re.fullmatch(r"[0-9A-F]+", text) else None
+
+
 class FakeSpoolman:
-    """Just enough of Spoolman's API: spools, use, PATCH extra, and spool fields."""
+    """Just enough of Spoolman's API: spools, use, PATCH extra and used weight, spool
+    fields, the version, and the tag routes."""
 
     def __init__(self, spools):
         self.spools = {s["id"]: s for s in spools}
+        self.version = "0.27.1"  # What /api/v1/info reports; it decides the tag routes.
+        # Refuse a PATCH to an extra field that isn't registered, as Spoolman does. Off by
+        # default, because most bridge tests store values without registering the field.
+        self.strict_extra = False
+        self.filament_tags = {}  # Normalized UID -> the filament id that holds it.
+        self.scans = []  # Each tag scan's request body.
+        # Whether a scan's payload decodes, and what a scan with `create` makes: a function
+        # of the new spool's id that returns its data, or None to create nothing.
+        self.decodes = True
+        self.creates = lambda spool_id: {
+            "id": spool_id,
+            "used_weight": 0.0,
+            "filament": {"id": 900 + spool_id, "diameter": 1.75, "density": 1.24},
+        }
         self.fields = []
         self.used = {}  # spool id -> list of use_length calls applied
         self.fail_use = []  # status codes to return for upcoming use calls
@@ -83,6 +111,12 @@ class FakeSpoolman:
                     if (archived or not s.get("archived")) and s["id"] not in self.unlisted
                 ],
             )
+        if path == "/api/v1/info" and method == "GET":
+            return httpx.Response(200, json={"version": self.version})
+        if path.startswith("/api/v1/spool/") and path.endswith("/tag") and method == "POST":
+            return self._link_tag(int(path.split("/")[-2]), json.loads(request.content))
+        if path == "/api/v1/tag/scan" and method == "POST":
+            return self._scan(json.loads(request.content))
         if path.startswith("/api/v1/spool/") and method == "GET":
             spool_id = int(path.rsplit("/", 1)[1])
             self.lookups.append(spool_id)
@@ -129,6 +163,13 @@ class FakeSpoolman:
             body = json.loads(request.content)
             if self.fail_uuid and "instance_uuid" in body.get("extra", {}):
                 return httpx.Response(self.fail_uuid, text="oops")
+            known = {f["key"] for f in self.fields}
+            unknown = [k for k in body.get("extra", {}) if k not in known]
+            if self.strict_extra and unknown:
+                return httpx.Response(400, json={"message": f"Unknown extra field {unknown[0]}."})
+            if "used_weight" in body:
+                self.spools[spool_id]["used_weight"] = body["used_weight"]
+                self.writes.append(("used_weight", spool_id, body["used_weight"]))
             if "location" in body:
                 self.spools[spool_id]["location"] = body["location"]
                 self.writes.append(("location", spool_id, body["location"]))
@@ -142,6 +183,69 @@ class FakeSpoolman:
                 self.writes.append(("patch", spool_id))
             return httpx.Response(200, json=self.spools[spool_id])
         raise AssertionError(f"unexpected {method} {path}")
+
+    def _tags_missing(self):
+        """Spoolman before 0.27.0 has no tag routes, so FastAPI answers for them."""
+        if _version(self.version) < (0, 27, 0):
+            return httpx.Response(404, json={"detail": "Not Found"})
+        return None
+
+    def _holder(self, uid):
+        """The spool id and the filament id that hold `uid`, either or both None."""
+        spool_id = next(
+            (i for i, s in self.spools.items() if uid in (t["uid"] for t in s.get("tags", []))),
+            None,
+        )
+        return spool_id, self.filament_tags.get(uid)
+
+    def _link_tag(self, spool_id, body):
+        if missing := self._tags_missing():
+            return missing
+        uid = _normal_uid(body["uid"])
+        if uid is None:
+            return httpx.Response(400, json={"message": "bad UID"})
+        if spool_id not in self.spools:
+            return httpx.Response(404, json={"message": f"No spool with ID {spool_id} found."})
+        holder, filament_id = self._holder(uid)
+        if filament_id is not None or holder not in (None, spool_id):
+            message = f"Tag {uid} is already linked."
+            return httpx.Response(
+                409, json={"message": message, "spool_id": holder, "filament_id": filament_id}
+            )
+        tag = {"uid": uid, "added": datetime.now(UTC).isoformat()}
+        if body.get("format"):
+            tag["format"] = body["format"]
+        tags = self.spools[spool_id].setdefault("tags", [])
+        if holder is None:
+            tags.append(tag)
+            self.writes.append(("tag", spool_id, uid))
+        return httpx.Response(201, json=next(t for t in tags if t["uid"] == uid))
+
+    def _scan(self, body):
+        if missing := self._tags_missing():
+            return missing
+        self.scans.append(body)
+        uid = _normal_uid(body["uid"])
+        spool_id, filament_id = self._holder(uid)
+        newer = _version(self.version) >= (0, 27, 1)
+        decoded = newer and self.decodes and body.get("format") == "openprinttag"
+        created = False
+        if newer and body.get("create") and decoded and spool_id is filament_id is None:
+            new_id = max(self.spools, default=0) + 1
+            data = self.creates(new_id)
+            if data is not None:
+                data["tags"] = [{"uid": uid, "format": "openprinttag", "added": "now"}]
+                self.spools[new_id] = data
+                self.writes.append(("created", new_id, uid))
+                spool_id, created = new_id, True
+        answer = {"uid": uid, "matched_spool_id": spool_id, "matched_filament_id": filament_id}
+        if spool_id is not None:
+            answer["spool"] = self.spools[spool_id]
+        if decoded:
+            answer["decoded"] = {"material_class": "FFF"}
+        if newer:
+            answer["created"] = created
+        return httpx.Response(200, json=answer)
 
     def flag(self, spool_id):
         raw = self.spools[spool_id].get("extra", {}).get("bridge_flag")

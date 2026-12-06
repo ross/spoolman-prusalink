@@ -599,7 +599,11 @@ at the version named:
 - **Spoolman**, on its main branch at 2026-11-30: the tag table, the scan
   endpoint, the decoder, and that the instance UUID isn't stored. The
   0.27.0 and 0.27.1 boundaries come from Spoolman's wiki and its release
-  tags.
+  tags. The integration suite checks the tag routes and the scan on
+  0.27.1 (M9 to M11), and that Spoolman refuses a value for an extra
+  field that isn't registered (M12). The answers of 0.26.1 and 0.27.0
+  to the tag routes were seen once by hand, and the unit suite's fake
+  copies them.
 - **The ESPHome components**, at `fcdc3c0`, with the code the device
   pins, the fork's `6655b0a`, differing only in helper substitutions in
   the reader and in the fork's fix to `write()`: the listener interface, the
@@ -629,9 +633,10 @@ These are inferred or untested:
   WROOM-32 table hasn't been wired.
 - Spoolman's `create: true` was read at `9fabf3d` on its main branch
   (D4), where `spoolman/` is the same as in 0.27.1, the first release
-  with it. It hasn't run against a Spoolman here.
-- Whether Spoolman rejects a store to an extra field that isn't
-  registered wasn't checked.
+  with it. The integration suite runs it on 0.27.1 with the factory tag's
+  fixture (M11): Spoolman creates the spool, links the UID, and leaves a
+  used weight of 0. The filament reuse rule in
+  [Importing a factory tag](#importing-a-factory-tag) isn't tested.
 - Charging on an INDX has never run: the README lists it as untested.
 - That the INDX has no tag support in released firmware comes from the
   firmware's build options and from secondary sources.

@@ -10,7 +10,7 @@ from .conditions import UUID_FIELD_NAME
 from .errors import ServiceError, record_failure
 from .fields import SpoolFields
 from .models import Spool
-from .spoolman import Spoolman
+from .spoolman import Spoolman, with_uuid
 
 log = logging.getLogger("spoolman_prusalink")
 
@@ -88,14 +88,7 @@ class UuidRegistry:
         except ServiceError as e:
             self._trouble(spool_id, e, "can't check spool %d's tag UUID: %s")
             return False
-        owner = next(
-            (
-                s.id
-                for s in every
-                if s.id != spool_id and (s.instance_uuid or "").lower() == value.lower()
-            ),
-            None,
-        )
+        owner = next((s.id for s in with_uuid(every, value) if s.id != spool_id), None)
         if owner is not None:
             self._refused.add((spool_id, value))
             # Logged once: `tags.decide` doesn't propose a refused pair again.
