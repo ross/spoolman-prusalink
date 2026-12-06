@@ -92,12 +92,20 @@ def test_material_that_isnt_a_preset_takes_spoolmans_temperatures():
 @pytest.mark.parametrize(
     ("material", "abbreviation", "material_type"),
     [
-        ("pla", "pla", "PLA"),
-        # TPU is an OpenPrintTag type; the firmware loads a TPU tag as its FLEX preset.
+        # A preset is written in the preset's spelling: the firmware matches it exactly.
+        ("pla", "PLA", "PLA"),
+        ("Petg", "PETG", "PETG"),
+        # TPU is an OpenPrintTag type. The firmware loads a tag named TPU as an ad hoc
+        # filament that starts from FLEX's parameters, so TPU isn't rewritten to FLEX.
         ("TPU", "TPU", "TPU"),
+        ("tpu", "TPU", "TPU"),
         # FLEX is the firmware's preset and no OpenPrintTag type, so only the name is written.
         ("FLEX", "FLEX", None),
+        ("flex", "FLEX", None),
         ("PLA-CF", "PLA-CF", None),
+        # A material that isn't a preset keeps its case.
+        ("Pctg", "Pctg", "PCTG"),
+        ("Pa-Cf", "Pa-Cf", None),
     ],
 )
 def test_material_is_the_abbreviation_and_a_known_type(material, abbreviation, material_type):
@@ -292,3 +300,34 @@ def test_only_the_station_needs_the_codec():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[]"
+
+
+def test_color_hex_comes_before_the_multi_color_hexes():
+    d = detail({"color_hex": "010203"}, multi_color_hexes=("040506", "070809"))
+    main, _ = tag_fields(d, INSTANCE)
+    assert main["primary_color"] == bytes.fromhex("010203")
+    assert main["secondary_color_0"] == bytes.fromhex("040506")
+    assert main["secondary_color_1"] == bytes.fromhex("070809")
+
+
+def test_a_tare_of_zero_is_written():
+    main, _ = tag_fields(detail(tare=0.0), INSTANCE)
+    assert main["empty_container_weight"] == 0.0
+
+
+@pytest.mark.parametrize("article", ["0", str(2**63 - 1)])
+def test_gtin_at_the_ends_of_the_tags_range_is_written(article):
+    main, _ = tag_fields(detail(article_number=article), INSTANCE)
+    assert main["gtin"] == int(article)
+
+
+def test_gtin_one_past_the_tags_range_is_left_out():
+    main, _ = tag_fields(detail(article_number=str(2**63)), INSTANCE)
+    assert "gtin" not in main
+
+
+def test_problems_are_joined_with_semicolons():
+    error = refusal(detail(vendor=None, filament_name="x" * 64))
+    assert len(error.problems) == 2
+    first, second = error.problems
+    assert str(error) == f"spool 7 can't be written to a tag: {first}; {second}"

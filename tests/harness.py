@@ -238,6 +238,8 @@ class FakeSpoolman:
                 self.spools[new_id] = data
                 self.writes.append(("created", new_id, uid))
                 spool_id, created = new_id, True
+            else:
+                decoded = False  # Spoolman answers a refused create as not decoded.
         answer = {"uid": uid, "matched_spool_id": spool_id, "matched_filament_id": filament_id}
         if spool_id is not None:
             answer["spool"] = self.spools[spool_id]
