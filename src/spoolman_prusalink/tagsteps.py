@@ -81,12 +81,8 @@ class TagContents:
             # it as protection, so the station doesn't write the tag.
             protection = f"unreadable: {tag.invalid_main['write_protection']!r}"
         consumed = tag.aux.get("consumed_weight")
-        usable = (
-            isinstance(consumed, int | float)
-            and not isinstance(consumed, bool)
-            and math.isfinite(consumed)
-            and consumed >= 0
-        )
+        # The decoder sets aside a value that isn't a number, so this is one or None.
+        usable = consumed is not None and math.isfinite(consumed) and consumed >= 0
         return cls(
             uuid=str(opt.instance_uuid(tag, uid)),
             derived="instance_uuid" not in main,

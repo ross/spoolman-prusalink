@@ -58,7 +58,7 @@ def asker(yes: bool) -> Callable[[Question], bool]:
         if yes and not isinstance(question, Overwrite):
             print("[y/N] y (--yes)")
             return True
-        if not sys.stdin.isatty():
+        if sys.stdin is None or not sys.stdin.isatty():  # None when stdin is closed.
             hint = "" if isinstance(question, Overwrite) else " Pass --yes."
             print(f"[y/N] Not asked: stdin isn't a terminal, so the answer is no.{hint}")
             return False

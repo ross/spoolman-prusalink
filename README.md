@@ -760,16 +760,16 @@ reads it back, and refuses a tag that isn't blank unless you pass
 
 ### Limits
 
-- `scan`, `import`, `attach` and `write` have run on a fake device against
-  Spoolman 0.27.1, and not yet on the station. Only the raw image write
-  has run on the device.
+- `import`, `attach` and `write` have run on a fake device against
+  Spoolman 0.27.1, and `scan` on a fake Spoolman. None has run on the
+  station yet: only `read-image` and `write-image` have.
 - No tag the station has written has been read by a printer or by the
   Prusa app yet.
 - On a Core One or Core One L, a tag whose material isn't a preset may stop
   at the printer's detail screen whatever temperatures it carries. That's
   read in the firmware source, and it hasn't been seen on a printer.
-- A consumed weight on a tag that isn't a number of at least 0 is ignored,
-  and the output says so.
+- A consumed weight on a tag that's negative or not finite is ignored, and
+  the output says so.
 - The bridge doesn't assign a spool from its tag. Assign the spool to the
   tool's Spoolman location before you load it from the tag (see
   [docs/nfc-tags.md](docs/nfc-tags.md#loading-a-tagged-spool)).

@@ -10,8 +10,10 @@
 #
 # `scan` says which spool the tag on the reader is. `import` adds a factory
 # tag's spool to Spoolman. `attach` gives the tag to a spool already in
-# Spoolman. `write` writes a spool to the tag. Each asks before it replaces an
-# instance UUID or writes over a tag, and `--yes` answers yes. These four need
+# Spoolman. `write` writes a spool to the tag. `import` and `attach` ask before
+# they attach a tag or replace an instance UUID, and `--yes` answers yes. `write`
+# asks before it writes over a tag that isn't blank, and only a yes typed at a
+# terminal answers that. These four need
 # Spoolman's URL, from `--spoolman-url` or $TAG_STATION_SCRIPT_SPOOLMAN_URL, and
 # the spool extra field that holds the instance UUID, from `--uuid-field` or
 # $TAG_STATION_SCRIPT_UUID_FIELD. Give it the bridge's `uuid_field`.

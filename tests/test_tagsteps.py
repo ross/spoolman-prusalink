@@ -1155,6 +1155,10 @@ def test_script_yes_never_answers_the_overwrite_question(monkeypatch, capsys):
     assert script.asker(True)(overwrite) is False
     out = capsys.readouterr().out
     assert "Not asked: stdin isn't a terminal" in out and "--yes" not in out
+    monkeypatch.setattr("sys.stdin", None)  # As with `<&-`.
+    assert script.asker(True)(overwrite) is False
+    monkeypatch.undo()
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
     assert script.asker(True)(SetUsedWeight(7, 4.0)) is True
     monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
     asked = []
