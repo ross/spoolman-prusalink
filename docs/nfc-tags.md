@@ -272,20 +272,21 @@ why.
 3. For an import, it checks that Spoolman is 0.27.1 or later, and
    refuses if it isn't. It sends the image to Spoolman's scan endpoint
    with the format `openprinttag` and `create: true` (D4). Spoolman
-   decodes nothing when the request doesn't name the format. Spoolman answers 200 whether or not it
-   created anything, so the tool reads the answer:
+   decodes nothing when the request doesn't name the format. It answers
+   200 whether or not it created anything, so the tool reads the answer:
    - **`created` is true.** Spoolman made the spool, with its filament
      and vendor, and registered the chip's UID (D7). The tool sets the
      spool's used weight to the tag's `consumed_weight` (D6), so a
      part-used spool arrives with the right remainder.
    - **The UID is already linked to a spool.** Nothing new was created.
      The tool names the spool it found and asks whether to attach the
-     tag to it, whether or not that spool has a UUID. If you decline, it
+     tag to it, whether or not that spool has a UUID. That one prompt
+     shows the old and new UUID when it replaces one (D16). If you decline, it
      changes nothing and says so. A spool linked by hand in Spoolman and
      an import that stopped after the create both arrive here, and the
      tool can't tell them apart. So when the spool has no instance UUID
-     and no used weight, and the tag has a `consumed_weight`, the tool
-     shows that weight and offers to set it. Otherwise it leaves the
+     and a used weight of 0, and the tag has a `consumed_weight`, the
+     tool shows that weight and offers to set it. Otherwise it leaves the
      used weight alone.
    - **The UID is linked to a filament, or nothing was created.** The
      tool stops and says which. Spoolman creates nothing for a tag that
@@ -307,10 +308,10 @@ or comment.
 
 A new spool takes three calls: Spoolman's create, the used weight, and
 the UUID. An import that stops between them leaves a spool with no
-instance UUID, and after a stop before the second call, no used weight
-either. Run the import again in both cases. The scan finds the linked
-spool, the tool offers the used weight when it's missing, and it stores
-the UUID.
+instance UUID, and after a stop before the second call, a used weight
+of 0 as well. Run the import again in both cases. The scan finds the
+linked spool, the tool offers the tag's weight when the spool's is 0,
+and it stores the UUID.
 
 The tool writes nothing to a factory tag. Its main region can be
 write-protected, and the specification forbids moving a tag's regions.
