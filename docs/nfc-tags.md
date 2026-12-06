@@ -22,7 +22,9 @@ blank tag and read it back. [What has run](#what-has-run) has the
 results, and [`esphome/README.md`](../esphome/README.md#status) has the
 device's status. The codec is written and tested against the
 specification's images, the firmware's, and Spoolman's decoder. The
-command line (workstream 4) and the bridge's changes don't exist yet. [What isn't verified](#what-isnt-verified) says where
+command line (workstream 4) is written and tested against a fake device and
+a real Spoolman, and hasn't run against the device. The bridge's changes
+don't exist yet. [What isn't verified](#what-isnt-verified) says where
 each fact comes from and what wasn't tested.
 
 ## Decisions for Ross
@@ -178,7 +180,7 @@ with no names, and the decoder accepts it.
 | Field | Why |
 | --- | --- |
 | `brand_name`, and `material_name` or `gtin` | The firmware derives the material and package UUIDs from them when the tag doesn't store those UUIDs. The bridge recognizes a tag load by those UUIDs, not by the instance UUID. Without them the bridge sees a menu load and writes over the tag's values. |
-| `material_type` or `material_abbreviation`, as a name the printer can set | The printer uses it as the filament's name. The printer applies the tag only when it can set the name, and either the name is a preset's or no temperature below is missing. Otherwise the load stops at the tag's detail screen. |
+| `material_type` or `material_abbreviation`, as a name the printer can set | The printer uses it as the filament's name. The printer applies the tag only when it can set the name, and either the name is a preset's or no temperature below is missing. Otherwise the load stops at the tag's detail screen. As read in the firmware source, that holds for builds without the HT hotend option; [What isn't verified](#what-isnt-verified) has the Core One and Core One L case. |
 | `min_print_temperature`, `max_print_temperature`, `min_bed_temperature`, `max_bed_temperature`, and `preheat_temperature` | For a name that isn't a preset's, the load needs them. For every tag, the printer shows and uses the tag's values, not Spoolman's. |
 | `primary_color` | The printer shows the tag's color, not Spoolman's. |
 | `nominal_netto_full_weight` or `actual_netto_full_weight` | Without a full weight the printer can't track usage. It warns and stops tracking. |
@@ -548,7 +550,13 @@ with a tag, and they share workstream 5's deadline.
 ### What has run
 
 Workstreams 1, 2, and 3 are done. Workstream 3, the codec, needed no
-hardware, and its tests are its record. For workstreams 1 and 2, these
+hardware, and its tests are its record. Workstream 4's steps and command
+line are written, in `tagsteps.py` and `script/tag-station`. The unit
+suite runs them over a fake device and a fake Spoolman, and the
+integration suite runs an import, an attach, and a write over a fake
+device against Spoolman 0.27.1 (M13 to M15). Spoolman's decoder reads the
+written image as the spool. No command has run against the device, so
+workstream 4 isn't done until each does. For workstreams 1 and 2, these
 ran on hardware on 2026-12-05, with the fork's fix. The reads and writes went through the station client and
 `script/tag-station`:
 
@@ -624,6 +632,23 @@ These are inferred or untested:
   Prusa app. Spoolman's decoder has read its images, and the one tag the
   app has read was a copy of the factory image. Workstream 5 is the
   check.
+- On Core One and Core One L builds, a tag whose name isn't a preset's
+  may always stop at the tag's detail screen, whatever temperatures it
+  carries. Those builds start `requires_ht_idler_door` as missing, and no
+  tag field sets it. That's read in the firmware source at `7d9a6f1`.
+  It qualifies "or no temperature below is missing" in
+  [What a tag must carry](#what-a-tag-must-carry). Workstream 5 is the
+  check.
+- The scan, import, attach, and write commands haven't run against the
+  device. Their station side runs on the fake device, which follows the
+  device's source and the reads and writes in
+  [What has run](#what-has-run).
+- `Spoolman.tag_holder()` finds a UID's holder with the `tag` filter of
+  Spoolman's spool and filament lists, which 0.27.0 added. The integration
+  suite runs it on 0.27.1. An older Spoolman is expected to ignore a query
+  parameter it doesn't know and list spools and filaments with no tags, so
+  none matches. The unit suite's fake does that, and no older Spoolman has
+  run it.
 - What size byte the Prusa app writes isn't known. The factory tag's is
   `0x27`.
 - That block 79 is a counter comes from another project's notes. The

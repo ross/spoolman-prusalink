@@ -488,6 +488,24 @@ def test_an_invalid_stored_instance_uuid_is_derived_instead():
     assert opt.instance_uuid(tag, EXAMPLE_UID) == UUID("bf63e92d-9ca5-53d7-9fab-ffdd0240c585")
 
 
+def test_a_meta_value_of_zero_is_unset_as_the_firmware_reads_it():
+    """opt_reader.cpp at 7d9a6f1: a main offset of 0 puts the main region after the meta,
+    an aux offset of 0 means no aux region, and a size of 0 runs to the next region."""
+    meta = b"\xa4\x00\x00\x01\x00\x02\x00\x03\x00"
+    tag = opt.decode(opt_image(meta + b"\xa1\x08\x01"))
+    assert tag.main == {"material_class": "SLA"}
+    assert (tag.aux_offset, tag.aux_size) == (None, None)
+
+    meta = b"\xa2\x02\x10\x03\x00"  # aux at 16, its size unset
+    payload = (meta + b"\xa1\x08\x00").ljust(16, b"\0") + b"\xa1\x00\x05" + bytes(13)
+    tag = opt.decode(opt_image(payload))
+    assert (tag.main, tag.aux, tag.aux_size) == (
+        {"material_class": "FFF"},
+        {"consumed_weight": 5},
+        16,
+    )
+
+
 def test_refuses_a_null_main_offset():
     """The review's image: meta {0: null}."""
     image = bytes.fromhex(

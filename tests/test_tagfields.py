@@ -12,6 +12,8 @@ from spoolman_prusalink import openprinttag as opt
 from spoolman_prusalink.models import Spool, SpoolDetail
 from spoolman_prusalink.tagfields import CannotTag, tag_fields
 
+# The bridge's modules that need the `station` extra.
+STATION_MODULES = ("openprinttag", "tagfields", "tagstation", "tagsteps")
 INSTANCE = uuid.UUID("0c6b9a4e-58b4-4d39-9d0e-3c6f0e0b2a17")
 
 
@@ -296,10 +298,11 @@ def test_longest_allowed_names_and_every_field_fit_the_default_image():
 
 def test_only_the_station_needs_the_codec():
     """The poll loop imports neither of the `station` extra's libraries, which the image
-    doesn't install."""
+    doesn't install, nor the modules that need them."""
+    station = ("cbor2", "aioesphomeapi", *(f"spoolman_prusalink.{m}" for m in STATION_MODULES))
     code = (
         "import sys, spoolman_prusalink.app, spoolman_prusalink.__main__; "
-        "print(sorted(m for m in ('cbor2', 'aioesphomeapi') if m in sys.modules))"
+        f"print(sorted(m for m in {station!r} if m in sys.modules))"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[]"

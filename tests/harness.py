@@ -59,7 +59,7 @@ def _normal_uid(uid):
 
 class FakeSpoolman:
     """Just enough of Spoolman's API: spools, use, PATCH extra and used weight, spool
-    fields, the version, and the tag routes."""
+    fields, the version, the tag routes, and the lists' `tag` filter."""
 
     def __init__(self, spools):
         self.spools = {s["id"]: s for s in spools}
@@ -103,14 +103,20 @@ class FakeSpoolman:
             archived = request.url.params.get("allow_archived") == "true"
             if archived and self.fail_archived:
                 return httpx.Response(self.fail_archived, text="oops")
-            return httpx.Response(
-                200,
-                json=[
-                    s
-                    for s in self.spools.values()
-                    if (archived or not s.get("archived")) and s["id"] not in self.unlisted
-                ],
-            )
+            listed = [
+                s
+                for s in self.spools.values()
+                if (archived or not s.get("archived")) and s["id"] not in self.unlisted
+            ]
+            return self._by_tag(request, listed)
+        if path == "/api/v1/filament" and method == "GET":
+            filaments = {}
+            for uid, filament_id in self.filament_tags.items():
+                filaments.setdefault(filament_id, {"id": filament_id, "tags": []})
+                filaments[filament_id]["tags"].append({"uid": uid})
+            if _version(self.version) < (0, 27, 0):  # No tags yet.
+                filaments = {i: {"id": i} for i in filaments}
+            return self._by_tag(request, list(filaments.values()))
         if path == "/api/v1/info" and method == "GET":
             return httpx.Response(200, json={"version": self.version})
         if path.startswith("/api/v1/spool/") and path.endswith("/tag") and method == "POST":
@@ -167,6 +173,8 @@ class FakeSpoolman:
             unknown = [k for k in body.get("extra", {}) if k not in known]
             if self.strict_extra and unknown:
                 return httpx.Response(400, json={"message": f"Unknown extra field {unknown[0]}."})
+            if body.get("used_weight") is not None and body["used_weight"] < 0:
+                return httpx.Response(422, json={"detail": "used_weight must be at least 0"})
             if "used_weight" in body:
                 self.spools[spool_id]["used_weight"] = body["used_weight"]
                 self.writes.append(("used_weight", spool_id, body["used_weight"]))
@@ -183,6 +191,17 @@ class FakeSpoolman:
                 self.writes.append(("patch", spool_id))
             return httpx.Response(200, json=self.spools[spool_id])
         raise AssertionError(f"unexpected {method} {path}")
+
+    def _by_tag(self, request, items):
+        """Answer a list, filtered by its `tag` parameter from Spoolman 0.27.0 on. An older
+        Spoolman ignores the parameter."""
+        tag = request.url.params.get("tag")
+        if tag is not None and _version(self.version) >= (0, 27, 0):
+            uid = _normal_uid(tag)
+            if uid is None:
+                return httpx.Response(400, json={"message": "bad UID"})
+            items = [i for i in items if uid in (t["uid"] for t in i.get("tags", []))]
+        return httpx.Response(200, json=items)
 
     def _tags_missing(self):
         """Spoolman before 0.27.0 has no tag routes, so FastAPI answers for them."""

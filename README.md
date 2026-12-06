@@ -586,6 +586,199 @@ its indexes, so a tool that prints around the clock adds about 300 MB a year,
 and one that prints 5 hours a day adds about 65 MB. The bridge keeps every
 row.
 
+## Tag station
+
+The tag station reads and writes [OpenPrintTag](https://openprinttag.org/)
+NFC tags against Spoolman. Use it to write a tag for a spool that's in
+Spoolman, so a printer with a tag reader knows what's loaded, or to add a
+spool that came with a factory tag. [docs/nfc-tags.md](docs/nfc-tags.md) is
+the plan behind it.
+
+The bridge's poll loop doesn't use the station. You run it by hand with
+`script/tag-station` from a checkout.
+
+### What it needs
+
+- The device: an ESP32 with a PN5180 reader, flashed as
+  [esphome/README.md](esphome/README.md) describes. Its API encryption key
+  comes from `--key`, else `$TAG_STATION_SCRIPT_KEY`, else the
+  `api_encryption_key` line of `esphome/secrets.yaml`. `--host` names the
+  station, `tag-station.local` by default.
+- The `station` extra, which installs `aioesphomeapi` and `cbor2`.
+  `script/bootstrap` installs it with the `dev` extras. The image doesn't
+  carry it.
+- Spoolman 0.27.0 or later to link a chip's UID to a spool as a Spoolman
+  tag, and 0.27.1 or later to import a factory tag. On an older Spoolman,
+  `attach` and `write` skip the link and say so, and `import` refuses.
+- Spoolman's URL, from `--spoolman-url` or
+  `$TAG_STATION_SCRIPT_SPOOLMAN_URL`, and the extra field that holds a
+  spool's instance UUID, from `--uuid-field` or
+  `$TAG_STATION_SCRIPT_UUID_FIELD`. Give it the bridge's `uuid_field`,
+  `instance_uuid` by default. The script never reads the bridge's own
+  settings, and without either value it stops and says so. It registers the
+  field in Spoolman, as the bridge does, when Spoolman doesn't have it.
+
+### Commands
+
+Hold the tag against the reader, then run one command.
+
+**`scan`** says what the tag is and changes nothing:
+
+```sh
+script/tag-station scan --spoolman-url http://SPOOLMAN_HOST:7912 --uuid-field instance_uuid
+```
+
+It looks up the tag's instance UUID, the one the tag stores or else the one
+the printer derives from the chip's UID, among every spool, archived ones
+included. It names the spool that has it. For a tag that no spool has, it
+shows the tag's brand, material, name and weights, and suggests `import` or
+`attach`. For a blank tag, or one that isn't an OpenPrintTag, it suggests
+`write`. A UUID that's on two spools is an error: clear it from every spool
+but the tag's own in Spoolman.
+
+The examples below leave out the two settings. Set them in the environment
+once:
+
+```sh
+export TAG_STATION_SCRIPT_SPOOLMAN_URL=http://SPOOLMAN_HOST:7912
+export TAG_STATION_SCRIPT_UUID_FIELD=instance_uuid
+```
+
+**`import`** adds a factory tag's spool to Spoolman:
+
+```sh
+script/tag-station import
+```
+
+Spoolman creates the spool, with a vendor and a filament, and links the
+chip's UID to it. Spoolman reuses a vendor and a filament only when they
+match the tag exactly, so a filament you entered by hand usually gets a
+twin: use `attach` for a spool you entered by hand. The script then sets
+the spool's used weight from the tag's consumed weight, if the tag has one,
+and stores the tag's instance UUID on it. The new spool has no location.
+
+If Spoolman already links the chip's UID to a spool, nothing is created.
+The script names that spool and asks whether to attach the tag to it. When
+that spool has no instance UUID and a used weight of 0, and the tag has a
+consumed weight, it also offers to set the used weight from the tag.
+
+`import` stops, with nothing changed, when a spool already has the tag's
+instance UUID, when Spoolman links the UID to a filament, or when Spoolman
+creates nothing for the tag. Spoolman creates nothing for a tag that isn't
+for FFF filament, or that holds values it refuses.
+
+**`attach SPOOL`** gives the tag to a spool that's already in Spoolman:
+
+```sh
+script/tag-station attach 42
+```
+
+It links the chip's UID to spool 42, then stores the tag's instance UUID on
+it. If the spool has a different instance UUID, it shows both and asks
+before it replaces it. A spool the bridge has written to a printer has one,
+and a factory tag can't be rewritten to match. It stops, with nothing
+changed, when another spool has the tag's instance UUID, or another spool
+or a filament holds the chip's UID.
+
+**`write SPOOL`** writes a spool to the tag:
+
+```sh
+script/tag-station write 42
+```
+
+It reads the spool, its filament and its vendor from Spoolman. If the spool
+has no instance UUID, it gives it one in Spoolman before it writes anything
+to the tag, so a tag never carries a UUID that Spoolman lacks. It writes
+the image, with the tag's consumed weight set from the spool's used weight,
+reads the tag back and compares it, and then links the chip's UID to the
+spool. A blank tag is one whose bytes the reader holds are all zero.
+
+`write` refuses, with nothing changed:
+
+- A spool that lacks a field the printer needs from a tag. It names every
+  such field at once, so you can fix them in Spoolman in one pass: the
+  vendor, the filament's name or a GTIN as its article number, a material
+  the printer can take as a name (1 to 7 letters, digits, `_` or `-`), a
+  color, a weight of filament, and temperatures for a material that isn't
+  a printer preset. Without these, the printer treats the tag as a menu
+  load, stops at the tag's detail screen, or stops tracking usage. On a
+  Core One or Core One L, a tag whose material isn't a preset may stop at
+  the detail screen whatever temperatures it carries. That's read in the
+  firmware source, and it hasn't been seen on a printer.
+- A tag that isn't blank, unless you pass `--overwrite`. With it, the
+  script shows what's on the tag, its brand, material name and instance
+  UUID, or why it isn't an OpenPrintTag, and asks before it writes. A tag
+  that already holds the spool's image, byte for byte, is no overwrite.
+- A tag that decodes and says it's write-protected, or has a protection
+  value the station can't read. A tag that doesn't decode is read as not
+  protected, so the question shows why it doesn't decode.
+- A chip whose UID another spool or a filament holds in Spoolman.
+
+Don't write over a factory tag. `import` and `attach` never write to the
+tag, and a factory tag's main region can be write-protected. A factory tag
+you've imported carries its spool's instance UUID, and `write` still treats
+it as a tag that isn't blank.
+
+### Questions and exit status
+
+Each question shows `[y/N]` and defaults to no. When stdin isn't a
+terminal, a question isn't asked: the answer is no, and the output says so.
+`--yes` answers yes to the attach and used-weight questions. It never
+answers the one before an overwrite: writing over a tag that isn't blank
+needs `--overwrite` and a yes that you type at a terminal. `--host` and
+`--key` go before the command, as in `script/tag-station --host
+tag-station.local write 42`. A command that does what you asked exits with
+0, and that includes a `scan` that finds no tag. A refusal, a declined
+question, or an error exits with 1. A usage error, such as a missing
+argument, exits with 2.
+
+### After a failure
+
+Run the same command again. Each command changes Spoolman in an order that
+a rerun completes:
+
+- An `import` that stopped after Spoolman's create leaves a spool with no
+  instance UUID. The rerun finds the spool by the chip's UID, asks to attach
+  the tag, offers the tag's weight if the used weight is still 0, and
+  stores the UUID.
+- An `attach` that stopped after the link finds the link in place and
+  stores the UUID.
+- A `write` that stopped after the UUID was stored finds that UUID and
+  writes the same image. If the tag no longer reads as blank, because the
+  write stopped partway, pass `--overwrite`. A `write` that stopped after
+  the tag was written finds the image on the tag, doesn't write it again,
+  and links the UID. If the spool changed in Spoolman meanwhile, such as its
+  used weight, the image differs and the rerun needs `--overwrite`.
+
+### Raw images
+
+Two more commands read and write a tag's memory as bytes, with no Spoolman.
+`read-image` prints the tag's UID and memory, and `--save FILE` writes the
+memory to a file. `write-image FILE` writes a file to the start of the tag,
+reads it back, and refuses a tag that isn't blank unless you pass
+`--overwrite`. It doesn't ask first.
+
+### Limits
+
+- `import`, `attach` and `write` have run on a fake device against
+  Spoolman 0.27.1, and `scan` on a fake Spoolman. None has run on the
+  station yet: only `read-image` and `write-image` have.
+- No tag the station has written has been read by a printer or by the
+  Prusa app yet.
+- On a Core One or Core One L, a tag whose material isn't a preset may stop
+  at the printer's detail screen whatever temperatures it carries. That's
+  read in the firmware source, and it hasn't been seen on a printer.
+- A consumed weight on a tag that's negative or not finite is ignored, and
+  the output says so.
+- The bridge doesn't assign a spool from its tag. Assign the spool to the
+  tool's Spoolman location before you load it from the tag (see
+  [docs/nfc-tags.md](docs/nfc-tags.md#loading-a-tagged-spool)).
+- The station doesn't keep the tag's consumed weight and Spoolman's used
+  weight in step. Each is copied once: from the tag by `import`, and to the
+  tag by `write`. Write the tag again after you change the spool's name,
+  color or temperatures in Spoolman, because the bridge never writes a tool
+  loaded from a tag.
+
 ## Simulator
 
 `simulator/` holds a stand-in for one or more printers, for developing and
@@ -616,6 +809,7 @@ pattern, so the same commands work in every checkout and in CI:
 | `script/lint` | Checks lint rules and formatting with ruff. Changes nothing. |
 | `script/firmware-check` | Compares the model and preset tables the bridge and the simulator copy from the firmware with the firmware source. A weekly workflow runs it. |
 | `script/format` | Formats the code and applies ruff's safe fixes. |
+| `script/tag-station` | Drives the tag station. See [Tag station](#tag-station). |
 | `script/cibuild` | Runs what CI runs: bootstrap, lint, and the unit suite with coverage. |
 
 Every script runs `script/bootstrap` first, so a fresh clone needs no other

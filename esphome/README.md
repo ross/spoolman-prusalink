@@ -247,9 +247,10 @@ connection is encrypted with the key in `api_encryption_key`, which the
 tool needs.
 
 The station client is `src/spoolman_prusalink/tagstation.py`.
-`script/tag-station` uses it to read a tag's memory and to write an
-image file to a tag. The tool's codec is workstream 3 of the plan, and its command line
-is workstream 4.
+`script/tag-station` uses it to scan, import, attach and write tags
+against Spoolman, and to read a tag's raw memory and write an image file
+to a tag. The README's
+[Tag station section](../README.md#tag-station) describes the commands.
 
 ## Status
 
