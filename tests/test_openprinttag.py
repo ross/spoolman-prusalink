@@ -533,7 +533,7 @@ def test_a_whole_float_decodes_as_an_int():
     tag = opt.decode(with_main(b"\xa2\x08\x00\x18\x1d\xf9\x3c\x00"))  # density 1.0
     assert tag.main["density"] == 1
     assert type(tag.main["density"]) is int
-    assert opt.encode(tag.main)[46:53] == bytes.fromhex("bf0800181d01ff")
+    assert opt.encode(tag.main, long_record=True)[46:53] == bytes.fromhex("bf0800181d01ff")
 
 
 @pytest.mark.parametrize(
@@ -599,13 +599,13 @@ def test_every_decoded_fixture_encodes(name, size):
 def test_reencodes_the_reference_fixtures_byte_for_byte(name):
     image = fixture(f"{name}_data.bin")
     tag = opt.decode(image)
-    assert opt.encode(tag.main, tag.aux, uri=tag.uri) == image
+    assert opt.encode(tag.main, tag.aux, uri=tag.uri, long_record=True) == image
 
 
 def test_reencodes_the_sample_tag_byte_for_byte():
     image = fixture("sample_tag.bin")
     tag = opt.decode(image)
-    assert opt.encode(tag.main, size=304) == image
+    assert opt.encode(tag.main, size=304, long_record=True) == image
 
 
 def test_reencodes_the_factory_tag_byte_for_byte():
@@ -619,7 +619,7 @@ def test_reencodes_a_double_as_a_single():
     rest matches."""
     image = fixture("05_data.bin")
     tag = opt.decode(image)
-    again = opt.encode(tag.main, unknown_main=tag.unknown_main)
+    again = opt.encode(tag.main, unknown_main=tag.unknown_main, long_record=True)
     double = bytes.fromhex("fb4014666666666666")
     single = b"\xfa" + struct.pack(">f", 5.1)
     main = image[46:276].replace(double, single)
@@ -632,9 +632,10 @@ def test_station_tag_round_trip():
     image = opt.encode(STATION_MAIN, STATION_AUX)
     assert len(image) == 312
     assert image[:4] == b"\xe1\x40\x27\x01"
-    assert image[8] == 0xC2  # one record, no URI record
-    assert image[42:46] == b"\xa1\x02\x18\xea"
-    assert image[-1] == 0xFE
+    assert image[4:11] == bytes.fromhex("03ff011e d21cff".replace(" ", ""))  # short record
+    assert image[39:43] == b"\xa1\x02\x18\xdd"
+    assert image[294] == 0xFE
+    assert image[295:] == bytes(17)
     tagstation._check_image(image, tagstation.SLIX2_BYTES)
     assert tagstation.claimed_size(image) == len(image)
 
@@ -642,22 +643,70 @@ def test_station_tag_round_trip():
     assert tag.main == STATION_MAIN
     assert tag.aux == STATION_AUX
     assert tag.uri is None
-    assert (tag.size, tag.aux_offset, tag.aux_size) == (312, 276, 35)
+    assert (tag.size, tag.aux_offset, tag.aux_size) == (312, 260, 34)
     assert tag.aux_offset % 4 == 0
     assert image[tag.aux_offset] == 0xBF
     assert opt.instance_uuid(tag, EXAMPLE_UID) == STATION_MAIN["instance_uuid"]
 
 
+def test_the_record_is_short_and_the_rest_of_the_tag_is_zeros():
+    """The Prusa app refuses a record in the long form, so the payload stops at 255 bytes."""
+    image = opt.encode({"material_class": "FFF"})
+    assert len(image) == 312
+    assert image[:4] == b"\xe1\x40\x27\x01"
+    assert image[4:8] == bytes.fromhex("03ff011e")  # 286 bytes of message
+    assert image[8:11] == bytes.fromhex("d21cff")  # MB, ME, SR, TNF 2, 28, 255
+    assert image[11:39] == opt.MIME_TYPE
+    assert image[39:43] == b"\xa1\x02\x18\xdd"  # the aux region at payload byte 221
+    tag = opt.decode(image)
+    assert tag.aux_offset == 260
+    assert tag.aux_offset % 4 == 0
+    assert image[294] == 0xFE
+    assert image[295:] == bytes(17)
+    assert (tag.main, tag.size) == ({"material_class": "FFF"}, 312)
+
+
+def test_a_uri_record_comes_first_in_the_short_layout():
+    image = opt.encode({"material_class": "FFF"}, uri="x:aa")
+    assert image[4:8] == bytes.fromhex("03ff0127")  # 295 bytes of message
+    assert image[8:12] == bytes.fromhex("91010555")  # the URI record, MB
+    assert image[17:20] == bytes.fromhex("521cff")  # ME, SR, TNF 2, 28, 255
+    tag = opt.decode(image)
+    assert tag.uri == "x:aa"
+    assert tag.aux_offset % 4 == 0
+    assert image[303] == 0xFE
+    assert image[304:] == bytes(8)
+
+
+@pytest.mark.parametrize("size", [80, 264])
+def test_a_payload_under_the_cap_fills_the_tag(size):
+    """Nothing changes below 255 bytes: the terminator is the last byte."""
+    image = opt.encode({"material_class": "FFF"}, size=size, aux_size=16)
+    assert image[-1] == 0xFE
+    assert image == opt.encode({"material_class": "FFF"}, size=size, aux_size=16, long_record=True)
+    assert opt.decode(image).size == size
+
+
+def test_a_long_record_fills_the_tag_as_the_reference_does():
+    image = opt.encode({"material_class": "FFF"}, long_record=True)
+    assert image[4:8] == bytes.fromhex("03ff012f")
+    assert image[8:14] == bytes([0xC2, len(opt.MIME_TYPE), 0, 0, 1, 13])
+    assert image[-1] == 0xFE
+    assert opt.decode(image).main == {"material_class": "FFF"}
+
+
 def test_writes_an_empty_aux_map():
     image = opt.encode({"material_class": "FFF"})
     tag = opt.decode(image)
-    assert image[tag.aux_offset :] == b"\xa0" + b"\0" * 34 + b"\xfe"
+    assert image[tag.aux_offset :][:34] == b"\xa0" + b"\0" * 33
+    assert image[tag.aux_offset + 34] == 0xFE
 
 
 def test_writes_maps_in_canonical_order():
     image = opt.encode(
         {"tags": ["glitter"], "gtin": 1, "material_class": "FFF"},
         unknown_main={65535: 0, 63: 0, 12: 0},
+        long_record=True,
     )
     # By length, then bytewise: 4, 8, 12, 28, 63, 65535.
     want = "bf 0401 0800 0c00 181c9f17ff 183f00 19ffff00 ff"
@@ -709,7 +758,7 @@ def test_uri_uses_the_longest_prefix(uri, code):
     ],
 )
 def test_encodes_numbers_as_the_reference_does(value, encoded):
-    image = opt.encode({"material_class": "FFF", "density": value})
+    image = opt.encode({"material_class": "FFF", "density": value}, long_record=True)
     want = bytes.fromhex("bf0800181d" + encoded + "ff")
     assert image[46 : 46 + len(want)] == want
 
@@ -833,10 +882,10 @@ def test_a_main_region_can_be_full():
 
 
 def test_an_aux_region_can_be_full():
-    aux = {"workgroup": "a" * 8, "storage_location": "b" * 5}
+    aux = {"workgroup": "a" * 8, "storage_location": "b" * 4}
     assert opt.decode(opt.encode({"material_class": "FFF"}, aux, aux_size=16)).aux == aux
     aux["storage_location"] += "b"
-    with pytest.raises(TagError, match="aux region needs 20 bytes and has 19"):
+    with pytest.raises(TagError, match="aux region needs 19 bytes and has 18"):
         opt.encode({"material_class": "FFF"}, aux, aux_size=16)
 
 
@@ -852,7 +901,7 @@ def test_a_payload_of_32_bytes_is_enough():
 
 def test_a_payload_pushed_under_256_by_the_long_head_keeps_it():
     """At 296 bytes the payload is 256 with a short head, and 253 with the long one."""
-    image = opt.encode(STATION_MAIN, STATION_AUX, size=296)
+    image = opt.encode(STATION_MAIN, STATION_AUX, size=296, long_record=True)
     assert image[8:14] == bytes([0xC2, len(opt.MIME_TYPE), 0, 0, 0, 253])
     tag = opt.decode(image)
     assert (tag.main, tag.aux, tag.size) == (STATION_MAIN, STATION_AUX, 296)
@@ -860,7 +909,7 @@ def test_a_payload_pushed_under_256_by_the_long_head_keeps_it():
 
 def test_refuses_an_aux_region_that_does_not_fit():
     aux = {"workgroup": "a" * 8, "storage_location": "b" * 8}
-    with pytest.raises(TagError, match="aux region needs 22 bytes and has 19"):
+    with pytest.raises(TagError, match="aux region needs 22 bytes and has 18"):
         opt.encode({"material_class": "FFF"}, aux, aux_size=16)
 
 
@@ -911,22 +960,26 @@ def test_enum_items_go_up_to_65535():
 
 
 def test_a_main_region_goes_up_to_512_bytes():
-    image = opt.encode({"material_class": "FFF"}, size=592, aux_size=20, uri="x:aa")
+    image = opt.encode(
+        {"material_class": "FFF"}, size=592, aux_size=20, uri="x:aa", long_record=True
+    )
     tag = opt.decode(image)
     payload_start = image.index(opt.MIME_TYPE) + len(opt.MIME_TYPE)
     meta = image[payload_start : payload_start + 5]
     assert meta == b"\xa1\x02\x19\x02\x05"  # aux at payload byte 517
     assert tag.aux_offset - payload_start - len(meta) == 512
     with pytest.raises(TagError, match="the main region would be 513 bytes, over 512"):
-        opt.encode({"material_class": "FFF"}, size=584, aux_size=20)
+        opt.encode({"material_class": "FFF"}, size=584, aux_size=20, long_record=True)
 
 
 def test_an_aux_region_goes_up_to_512_bytes():
     """The terminator is the image's last byte and the aux region starts on a block, so its
     size is 3 more than a multiple of 4: 511 is the largest, and 515 the next."""
-    assert opt.decode(opt.encode({"material_class": "FFF"}, size=600, aux_size=508)).aux_size == 511
+    main = {"material_class": "FFF"}
+    image = opt.encode(main, size=600, aux_size=508, long_record=True)
+    assert opt.decode(image).aux_size == 511
     with pytest.raises(TagError, match="the aux region would be 515 bytes, over 512"):
-        opt.encode({"material_class": "FFF"}, size=600, aux_size=512)
+        opt.encode(main, size=600, aux_size=512, long_record=True)
 
 
 # UUIDs
