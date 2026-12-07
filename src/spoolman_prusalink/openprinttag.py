@@ -6,8 +6,9 @@ The payload holds three CBOR maps: meta, main, and aux. The layout and the field
 the OpenPrintTag specification at commit `SPEC_COMMIT`.
 
 The decoder is lenient, because real tags vary. The encoder is strict, because a badly
-formed tag can upset a printer: it writes the layout the reference utilities write, with
-only the value types the printer's firmware and Spoolman's decoder read.
+formed tag can upset a printer: it writes the capped short record by default, and with
+`long_record` the layout the reference utilities write, with only the value types the
+printer's firmware and Spoolman's decoder read.
 
 Everything here is pure: bytes in, values out. It imports nothing else from the bridge.
 Whether the printer can set the tag's material name is the caller's check, not the codec's.
@@ -37,6 +38,8 @@ MIME_TYPE = b"application/vnd.openprinttag"
 DEFAULT_SIZE = 312
 DEFAULT_AUX_SIZE = 32
 
+# The longest payload of an NDEF record in the short form.
+SHORT_RECORD_PAYLOAD = 0xFF
 # The firmware reads no payload shorter than this.
 MIN_PAYLOAD = 32
 # The printer writes `consumed_weight` to the aux region, which needs room to grow.
@@ -637,8 +640,14 @@ def encode(
     uri: str | None = None,
     unknown_main: Mapping[Any, Any] | None = None,
     unknown_aux: Mapping[Any, Any] | None = None,
+    long_record: bool = False,
 ) -> bytes:
-    """Encode fields to a tag image of `size` bytes, as the reference utilities lay it out.
+    """Encode fields to a tag image of `size` bytes.
+
+    The record payload is at most 255 bytes, so the record has the short form, which the
+    Prusa app on one Android phone read where it refused the long form. The image is padded
+    with zeros after the terminator up to `size`. `long_record` lets the payload fill the
+    tag, in the long form, which is how the reference utilities lay it out.
 
     The aux region gets `aux_size` bytes, plus up to 3 so that it starts on a 4-byte block,
     and always exists: the printer writes `consumed_weight` there. A `uri` adds an NDEF URI
@@ -671,9 +680,18 @@ def encode(
     payload_size = message_length - len(records) - 3 - len(MIME_TYPE)
     if payload_size < MIN_PAYLOAD:
         raise TagError(f"a {size}-byte tag leaves a payload of {payload_size} bytes")
-    if payload_size > 0xFF:
-        payload_size -= 3
-        record_head = bytes([flags, len(MIME_TYPE)]) + payload_size.to_bytes(4, "big")
+    if payload_size > SHORT_RECORD_PAYLOAD:
+        if long_record:
+            payload_size -= 3
+            record_head = bytes([flags, len(MIME_TYPE)]) + payload_size.to_bytes(4, "big")
+        else:
+            # The Prusa app on one phone refused a record in the long form, probably because
+            # the payload is over 255 bytes, so the payload stops there and the rest of the
+            # tag stays empty.
+            payload_size = SHORT_RECORD_PAYLOAD
+            message_length = len(records) + 3 + len(MIME_TYPE) + payload_size
+            tlv = b"\x03\xff" + message_length.to_bytes(2, "big")
+            record_head = bytes([flags | 0x10, len(MIME_TYPE), payload_size])
     else:
         record_head = bytes([flags | 0x10, len(MIME_TYPE), payload_size])
     payload_start = 4 + len(tlv) + len(records) + len(record_head) + len(MIME_TYPE)
@@ -698,7 +716,7 @@ def encode(
         raise TagError(f"the aux region needs {len(aux_map)} bytes and has {aux_room}")
     payload = (meta + main_map).ljust(aux_offset, b"\0") + aux_map.ljust(aux_room, b"\0")
     image = b"\xe1\x40" + bytes([size // 8, 0x01]) + tlv + records + record_head + MIME_TYPE
-    return image + payload + b"\xfe"
+    return (image + payload + b"\xfe").ljust(size, b"\0")
 
 
 def _uri_record(uri: str) -> bytes:

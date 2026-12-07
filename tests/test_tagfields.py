@@ -266,10 +266,8 @@ def test_every_problem_is_named_at_once():
 # The image
 
 
-def test_longest_allowed_names_and_every_field_fit_the_default_image():
-    """The biggest tag the mapping makes: the longest names, a GTIN, five secondary colors,
-    and weights and temperatures that take the most bytes."""
-    d = detail(
+def _longest_detail(**more):
+    return detail(
         {
             "material": "PLA_CF1",
             "color_hex": "123456",
@@ -285,15 +283,31 @@ def test_longest_allowed_names_and_every_field_fit_the_default_image():
         filament_weight=1003.37,
         initial_weight=1012.345,
         tare=250.123,
-        multi_color_hexes=("111111", "222222", "333333", "444444", "555555", "666666"),
+        **more,
     )
+
+
+def test_the_longest_names_and_a_few_colors_fit_the_default_image():
+    """The record payload stops at 255 bytes, which leaves the main region 217. The longest
+    names, a GTIN, four secondary colors, and weights and temperatures that take the most
+    bytes fit."""
+    d = _longest_detail(multi_color_hexes=("111111", "222222", "333333", "444444"))
     main, aux = tag_fields(d, INSTANCE)
-    assert "secondary_color_4" in main
+    assert "secondary_color_3" in main
     image = opt.encode(main, aux)
     assert len(image) == opt.DEFAULT_SIZE
     tag = opt.decode(image)
     assert tag.main["material_name"] == "n" * 63
     assert tag.main["brand_name"] == d.vendor
+
+
+def test_the_longest_names_and_every_color_do_not_fit_the_default_image():
+    """With five secondary colors, the main region needs 223 bytes and has 217."""
+    colors = ("111111", "222222", "333333", "444444", "555555", "666666")
+    main, aux = tag_fields(_longest_detail(multi_color_hexes=colors), INSTANCE)
+    assert "secondary_color_4" in main
+    with pytest.raises(opt.TagError, match="the main region needs 223 bytes and has 217"):
+        opt.encode(main, aux)
 
 
 def test_only_the_station_needs_the_codec():

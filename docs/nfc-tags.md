@@ -16,14 +16,16 @@ The plan also adds two bridge changes. Loading a tagged spool on a
 printer with a tag reader assigns the spool, and the bridge drives the
 station itself ([workstreams 8 and 9](#workstreams)).
 
-Draft, 2026-12-05. The device is built and its firmware runs. The
+Draft, 2026-12-06. The device is built and its firmware runs. The
 station client has read the Prusament factory tag, and it has written a
-blank tag and read it back. [What has run](#what-has-run) has the
+blank tag and read it back. Workstreams 1 to 4 are done, and the four
+commands of the command line have run on the station against a throwaway
+Spoolman. [What has run](#what-has-run) has the
 results, and [`esphome/README.md`](../esphome/README.md#status) has the
 device's status. The codec is written and tested against the
 specification's images, the firmware's, and Spoolman's decoder. The
-command line (workstream 4) is written and tested against a fake device and
-a real Spoolman, and hasn't run against the device. The bridge's changes
+command line (workstream 4) is tested against a fake device and a real
+Spoolman. The bridge's changes
 don't exist yet. [What isn't verified](#what-isnt-verified) says where
 each fact comes from and what wasn't tested.
 
@@ -51,7 +53,7 @@ rewrite its row as the answer and update the workstreams it changes.
 | D15 | Does a tag with the assigned spool's UUID confirm an unconfirmed swap? | Open. Recommended: yes, in workstream 8. Today nothing the printer reports about the loaded filament confirms a swap, because a runout reload keeps the old spool's name, color, and UUID. Without this, a reload of the active spool from its new tag is flagged (S4). The decision includes the signal. The bridge's current test, that it saw the UUID appear, never passes here: the tag carries the UUID the bridge already wrote to the tool, so the reload shows the same UUID as before the unload. The confirmation needs its own signal, such as a reading with no UUID between the unload and the load. The decision also says whether a runout in a print that no poll saw, which looks the same as an idle unload, is an accepted limit. | Workstream 8. |
 | D16 | Can the attach choice replace an instance UUID that a spool already has? | Answered, 2026-12-05: yes, after a confirmation that shows both UUIDs. A spool the bridge has written to a printer already has a UUID, and its factory tag can't be rewritten to match. | Workstream 4. |
 | D17 | Where is a capability container that overstates the tag's size refused? | Answered, 2026-12-05: in the station client, which refuses to write an image whose container claims more than the chip has. Every driver then gets the check, and the device stays a transport. | Workstream 2. |
-| D18 | Does a tag the station writes copy the factory tag's layout: a size byte of `0x27`, so a 312-byte image, and a URI record before the OpenPrintTag record? | Answered, 2026-12-05: copy the size, `0x27` and 312 bytes, because it's the layout the printer is known to read. Leave the URI record out unless workstream 5 shows the printer needs it. The Prusa app read a station-written copy that has the URI record; nothing of Prusa's has read a tag without one yet. | Workstream 3. |
+| D18 | Does a tag the station writes copy the factory tag's layout: a size byte of `0x27`, so a 312-byte image, and a URI record before the OpenPrintTag record? | Answered, 2026-12-06, after the Prusa app test: a 312-byte container, `E1 40 27 01`, no URI record, and a record payload of at most 255 bytes, so the record is in the short NDEF form. The image holds zeros after the terminator. On one Android phone, the Prusa app answered "scan failed" to the record in the long form, which a payload over 255 bytes needs, and read the same fields in the short form with and without a URI record. The likely cause is the long form, so the station writes the short form and leaves the URI record out. The specification's reference utilities write the long form. The first answer, 2026-12-05, copied the size and left the URI record out. [What has run](#what-has-run) has the app test. | Workstream 3. |
 | D19 | What makes the bridge write a tag? | Open. The direction: fields on a spool in Spoolman, such as a checkbox, tell the bridge what to write to a blank tag that it sees at the station, so a tap makes a tag for a spool that has none. Still to decide: what happens when two spools ask at once, whether a tag that isn't blank can be written, and what a tap does when no spool asks. | Workstream 9. |
 | D20 | How does the package carry `cbor2` and `aioesphomeapi`? | Answered, 2026-12-05: as an optional extra named `station`, which the `dev` extra includes so that the unit suite can import them. The image installs no extras, so it doesn't carry them before the bridge uses them. Workstream 9 then chooses between making them requirements of every bridge and keeping the extra for bridges that have a station. | Workstreams 2, 3, and 9. |
 
@@ -201,12 +203,21 @@ than 316 bytes, blocks 0 to 78, and the station writes 312, blocks 0 to
 77 (D18). Block 79 is a counter that can't be written. The aux region
 starts on a block boundary.
 
+The station's record payload is at most 255 bytes, so the record is in
+the short NDEF form. The image is 312 bytes: the container `E1 40 27 01`,
+the message TLV `03 FF 01 1E`, the record head `D2 1C FF`, the type, the
+payload, the terminator `FE`, and zeros up to the end. The payload leaves
+a main region of 217 bytes beside the aux region, which starts at payload
+byte 221. That's 13 bytes less than a payload that fills the tag, and
+the largest mapping needs 223 when a spool has five secondary colors, so
+`write` refuses such a spool.
+
 The Prusament factory tag, read at the station on 2026-12-05, has the
-size the station writes: its capability container is `E1 40 27 01`, and
-the NDEF terminator is the last byte. Its aux region is an empty map at
-byte 276, the start of block 69. It differs in one way: its NDEF message
-has a URI record before the `application/vnd.openprinttag` record. A tag
-the station writes leaves the URI record out (D18).
+size the station writes: its capability container is `E1 40 27 01`. Its aux region is an empty map at
+byte 276, the start of block 69. It differs from a station tag in three
+ways: its NDEF message has a URI record before the
+`application/vnd.openprinttag` record, its payload fills the tag, and the
+terminator is the last byte (D18).
 
 ### What a scan leads to
 
@@ -549,14 +560,15 @@ with a tag, and they share workstream 5's deadline.
 
 ### What has run
 
-Workstreams 1, 2, and 3 are done. Workstream 3, the codec, needed no
+Workstreams 1 to 4 are done. Workstream 3, the codec, needed no
 hardware, and its tests are its record. Workstream 4's steps and command
-line are written, in `tagsteps.py` and `script/tag-station`. The unit
-suite runs them over a fake device and a fake Spoolman, and the
-integration suite runs an import, an attach, and a write over a fake
-device against Spoolman 0.27.1 (M13 to M15). Spoolman's decoder reads the
-written image as the spool. No command has run against the device, so
-workstream 4 isn't done until each does. For workstreams 1 and 2, these
+line are in `tagsteps.py` and `script/tag-station`. The unit suite runs
+them over a fake device and a fake Spoolman, and the integration suite
+runs an import, an attach, and a write over a fake device against
+Spoolman 0.27.1 (M13 to M15). Spoolman's decoder reads the written image
+as the spool. On 2026-12-06 all four commands ran on the station against a
+throwaway Spoolman 0.27.1. The results are below. Workstream 5 hasn't
+started. For workstreams 1 and 2, these
 ran on hardware on 2026-12-05, with the fork's fix. The reads and writes went through the station client and
 `script/tag-station`:
 
@@ -570,6 +582,42 @@ ran on hardware on 2026-12-05, with the fork's fix. The reads and writes went th
   was still `00 00 00 00`.
 - One ISO 14443A tag showed its UID on the sensor. `read_tag` reported
   no tag, and nothing was written.
+
+For workstream 4, on 2026-12-06, with the station and a throwaway
+Spoolman 0.27.1:
+
+- On the factory Prusament tag, `scan` reported an OpenPrintTag that no
+  spool has. `import` created spool 1 in Spoolman, with its vendor,
+  filament, initial weight of 1074 g, and spool weight of 277 g, linked the
+  UID, and stored the derived instance UUID on the spool. A second `scan`
+  named spool 1. A second `import` found the tag already on spool 1 and
+  changed nothing. Nothing was written to the factory tag.
+- A test tag held a copy of the factory image. `write 2` refused without
+  `--overwrite`. `attach 3` linked the UID and stored the UUID, and a second
+  `attach 3` changed nothing. `attach 2` refused, because the UUID is on
+  spool 3. `write 2 --overwrite` refused while Spoolman linked the UID to
+  spool 3. `write 2 --overwrite --yes`, run off a terminal, showed the tag's
+  contents, answered no, and changed nothing.
+- After an unlink, `write 2 --overwrite` with a typed yes wrote spool 2,
+  whose material is `petg` in Spoolman and went on the tag as `PETG`. It read
+  the tag back and linked the UID. `scan` then named spool 2, and a second
+  `write 2` found the tag already holds the image.
+
+The Prusa app on Android read that test tag as the station's layout changed:
+
+| Image | URI record | Record head | Result |
+| --- | --- | --- | --- |
+| The station's write, 312 bytes, a 269-byte payload | No | Long | "Scan failed", twice |
+| The same fields plus the factory tag's URI record, 312 bytes | Yes | Short | Read, and showed the tag's own data |
+| The same fields, 288 bytes, a 248-byte payload | No | Short | Read |
+| The same fields, a 312-byte container, a payload capped at 255, zeros after the terminator | No | Short | Read |
+
+So the likely cause of the failure is the long form, which a payload over
+255 bytes needs. The four images don't separate the long form from the
+payload size, and the run covers one phone, one app version, and one test
+tag. The app read the short form with and without the URI record. The
+station writes the last layout (D18). The image the app read is
+`tests/fixtures/station-written-tag.bin`.
 
 ## Upstream
 
@@ -628,10 +676,13 @@ at the version named:
 
 These are inferred or untested:
 
-- No image the codec encoded has been on a tag, at a printer, or in the
-  Prusa app. Spoolman's decoder has read its images, and the one tag the
-  app has read was a copy of the factory image. Workstream 5 is the
-  check.
+- No tag the station wrote has been loaded on a printer. The Prusa app
+  on one Android phone has read one test tag the station wrote, and
+  Spoolman's decoder reads the codec's images. Workstream 5
+  is the check.
+- What the printer does with a record in the long form isn't checked. The
+  app answered "scan failed" to it on one phone, and the station doesn't
+  write it.
 - On Core One and Core One L builds, a tag whose name isn't a preset's
   may always stop at the tag's detail screen, whatever temperatures it
   carries. Those builds start `requires_ht_idler_door` as missing, and no
@@ -639,10 +690,6 @@ These are inferred or untested:
   It qualifies "or no temperature below is missing" in
   [What a tag must carry](#what-a-tag-must-carry). Workstream 5 is the
   check.
-- The scan, import, attach, and write commands haven't run against the
-  device. Their station side runs on the fake device, which follows the
-  device's source and the reads and writes in
-  [What has run](#what-has-run).
 - `Spoolman.tag_holder()` finds a UID's holder with the `tag` filter of
   Spoolman's spool and filament lists, which 0.27.0 added. The integration
   suite runs it on 0.27.1. An older Spoolman is expected to ignore a query

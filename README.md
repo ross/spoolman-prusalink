@@ -705,6 +705,9 @@ spool. A blank tag is one whose bytes the reader holds are all zero.
   Core One or Core One L, a tag whose material isn't a preset may stop at
   the detail screen whatever temperatures it carries. That's read in the
   firmware source, and it hasn't been seen on a printer.
+- A spool whose names, GTIN, and colors together don't fit the tag. The record
+  payload is at most 255 bytes, which leaves the main region 217 bytes, and a
+  spool with the longest names and five secondary colors needs 223.
 - A tag that isn't blank, unless you pass `--overwrite`. With it, the
   script shows what's on the tag, its brand, material name and instance
   UUID, or why it isn't an OpenPrintTag, and asks before it writes. A tag
@@ -760,11 +763,9 @@ reads it back, and refuses a tag that isn't blank unless you pass
 
 ### Limits
 
-- `import`, `attach` and `write` have run on a fake device against
-  Spoolman 0.27.1, and `scan` on a fake Spoolman. None has run on the
-  station yet: only `read-image` and `write-image` have.
-- No tag the station has written has been read by a printer or by the
-  Prusa app yet.
+- `scan`, `import`, `attach` and `write` have run on the station, on
+  2026-12-06, against a test Spoolman 0.27.1. The Prusa app on one
+  Android phone has read one test tag the station wrote. No printer has loaded one yet.
 - On a Core One or Core One L, a tag whose material isn't a preset may stop
   at the printer's detail screen whatever temperatures it carries. That's
   read in the firmware source, and it hasn't been seen on a printer.

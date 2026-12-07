@@ -95,7 +95,10 @@ The decisions are in pure code, and `app.py` does the I/O around them:
   poll loop doesn't use it yet. Its decoder accepts the layouts real tags have. Its
   encoder refuses a value of the wrong type, size, or range, and an image with no
   `material_class`; whether a tag carries every field a printer needs is the write step's
-  check. Keep the encoder's output byte for byte equal to the reference utilities'. The
+  check. The default layout is a short NDEF record, which the Prusa app on one
+  Android phone read where it refused the long form: a
+  payload of at most 255 bytes, then zeros after the terminator. `long_record=True` is what
+  matches the reference utilities' output byte for byte, so keep that equal to theirs. The
   field tables are copied from the specification at `SPEC_COMMIT`, and
   `test_tables_match_the_specification` compares them with the specification's YAML in
   `tests/fixtures/openprinttag/spec/`. To move `SPEC_COMMIT`, replace those YAML files
