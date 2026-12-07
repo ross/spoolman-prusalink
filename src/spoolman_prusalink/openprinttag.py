@@ -6,8 +6,9 @@ The payload holds three CBOR maps: meta, main, and aux. The layout and the field
 the OpenPrintTag specification at commit `SPEC_COMMIT`.
 
 The decoder is lenient, because real tags vary. The encoder is strict, because a badly
-formed tag can upset a printer: it writes the layout the reference utilities write, with
-only the value types the printer's firmware and Spoolman's decoder read.
+formed tag can upset a printer: it writes the capped short record by default, and with
+`long_record` the layout the reference utilities write, with only the value types the
+printer's firmware and Spoolman's decoder read.
 
 Everything here is pure: bytes in, values out. It imports nothing else from the bridge.
 Whether the printer can set the tag's material name is the caller's check, not the codec's.
@@ -643,10 +644,10 @@ def encode(
 ) -> bytes:
     """Encode fields to a tag image of `size` bytes.
 
-    The record payload is at most 255 bytes, so the record has the short form that the Prusa
-    app reads, and the image is padded with zeros after the terminator up to `size`.
-    `long_record` lets the payload fill the tag, in the long form, which is how the reference
-    utilities lay it out.
+    The record payload is at most 255 bytes, so the record has the short form, which the
+    Prusa app on one Android phone read where it refused the long form. The image is padded
+    with zeros after the terminator up to `size`. `long_record` lets the payload fill the
+    tag, in the long form, which is how the reference utilities lay it out.
 
     The aux region gets `aux_size` bytes, plus up to 3 so that it starts on a 4-byte block,
     and always exists: the printer writes `consumed_weight` there. A `uri` adds an NDEF URI
@@ -684,8 +685,9 @@ def encode(
             payload_size -= 3
             record_head = bytes([flags, len(MIME_TYPE)]) + payload_size.to_bytes(4, "big")
         else:
-            # The Prusa app refuses a record in the long form, so the payload stops at
-            # 255 bytes and the rest of the tag stays empty.
+            # The Prusa app on one phone refused a record in the long form, probably because
+            # the payload is over 255 bytes, so the payload stops there and the rest of the
+            # tag stays empty.
             payload_size = SHORT_RECORD_PAYLOAD
             message_length = len(records) + 3 + len(MIME_TYPE) + payload_size
             tlv = b"\x03\xff" + message_length.to_bytes(2, "big")

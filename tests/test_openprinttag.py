@@ -602,6 +602,14 @@ def test_reencodes_the_reference_fixtures_byte_for_byte(name):
     assert opt.encode(tag.main, tag.aux, uri=tag.uri, long_record=True) == image
 
 
+def test_reencodes_the_station_written_tag_byte_for_byte():
+    """The image the Prusa app read on one phone is what the encoder writes for its fields."""
+    image = (FIXTURES / "station-written-tag.bin").read_bytes()
+    tag = opt.decode(image)
+    assert len(image) == 312
+    assert opt.encode(tag.main, tag.aux) == image
+
+
 def test_reencodes_the_sample_tag_byte_for_byte():
     image = fixture("sample_tag.bin")
     tag = opt.decode(image)
@@ -650,7 +658,7 @@ def test_station_tag_round_trip():
 
 
 def test_the_record_is_short_and_the_rest_of_the_tag_is_zeros():
-    """The Prusa app refuses a record in the long form, so the payload stops at 255 bytes."""
+    """The payload stops at 255 bytes, which keeps the record short, and the rest is zeros."""
     image = opt.encode({"material_class": "FFF"})
     assert len(image) == 312
     assert image[:4] == b"\xe1\x40\x27\x01"

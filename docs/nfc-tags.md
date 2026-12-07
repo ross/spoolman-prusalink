@@ -16,14 +16,16 @@ The plan also adds two bridge changes. Loading a tagged spool on a
 printer with a tag reader assigns the spool, and the bridge drives the
 station itself ([workstreams 8 and 9](#workstreams)).
 
-Draft, 2026-12-05. The device is built and its firmware runs. The
+Draft, 2026-12-06. The device is built and its firmware runs. The
 station client has read the Prusament factory tag, and it has written a
-blank tag and read it back. [What has run](#what-has-run) has the
+blank tag and read it back. Workstreams 1 to 4 are done, and the four
+commands of the command line have run on the station against a throwaway
+Spoolman. [What has run](#what-has-run) has the
 results, and [`esphome/README.md`](../esphome/README.md#status) has the
 device's status. The codec is written and tested against the
 specification's images, the firmware's, and Spoolman's decoder. The
-command line (workstream 4) is written and tested against a fake device and
-a real Spoolman, and hasn't run against the device. The bridge's changes
+command line (workstream 4) is tested against a fake device and a real
+Spoolman. The bridge's changes
 don't exist yet. [What isn't verified](#what-isnt-verified) says where
 each fact comes from and what wasn't tested.
 
@@ -51,7 +53,7 @@ rewrite its row as the answer and update the workstreams it changes.
 | D15 | Does a tag with the assigned spool's UUID confirm an unconfirmed swap? | Open. Recommended: yes, in workstream 8. Today nothing the printer reports about the loaded filament confirms a swap, because a runout reload keeps the old spool's name, color, and UUID. Without this, a reload of the active spool from its new tag is flagged (S4). The decision includes the signal. The bridge's current test, that it saw the UUID appear, never passes here: the tag carries the UUID the bridge already wrote to the tool, so the reload shows the same UUID as before the unload. The confirmation needs its own signal, such as a reading with no UUID between the unload and the load. The decision also says whether a runout in a print that no poll saw, which looks the same as an idle unload, is an accepted limit. | Workstream 8. |
 | D16 | Can the attach choice replace an instance UUID that a spool already has? | Answered, 2026-12-05: yes, after a confirmation that shows both UUIDs. A spool the bridge has written to a printer already has a UUID, and its factory tag can't be rewritten to match. | Workstream 4. |
 | D17 | Where is a capability container that overstates the tag's size refused? | Answered, 2026-12-05: in the station client, which refuses to write an image whose container claims more than the chip has. Every driver then gets the check, and the device stays a transport. | Workstream 2. |
-| D18 | Does a tag the station writes copy the factory tag's layout: a size byte of `0x27`, so a 312-byte image, and a URI record before the OpenPrintTag record? | Answered, 2026-12-06, after the Prusa app test: a 312-byte container, `E1 40 27 01`, no URI record, and a record payload of at most 255 bytes, so the record is in the short NDEF form. The image holds zeros after the terminator. The Prusa app refuses an OpenPrintTag record in the long form, which a payload over 255 bytes needs, and it doesn't need the URI record. The specification's reference utilities write the long form. The first answer, 2026-12-05, copied the size and left the URI record out. [What has run](#what-has-run) has the app test. | Workstream 3. |
+| D18 | Does a tag the station writes copy the factory tag's layout: a size byte of `0x27`, so a 312-byte image, and a URI record before the OpenPrintTag record? | Answered, 2026-12-06, after the Prusa app test: a 312-byte container, `E1 40 27 01`, no URI record, and a record payload of at most 255 bytes, so the record is in the short NDEF form. The image holds zeros after the terminator. On one Android phone, the Prusa app answered "scan failed" to the record in the long form, which a payload over 255 bytes needs, and read the same fields in the short form with and without a URI record. The likely cause is the long form, so the station writes the short form and leaves the URI record out. The specification's reference utilities write the long form. The first answer, 2026-12-05, copied the size and left the URI record out. [What has run](#what-has-run) has the app test. | Workstream 3. |
 | D19 | What makes the bridge write a tag? | Open. The direction: fields on a spool in Spoolman, such as a checkbox, tell the bridge what to write to a blank tag that it sees at the station, so a tap makes a tag for a spool that has none. Still to decide: what happens when two spools ask at once, whether a tag that isn't blank can be written, and what a tap does when no spool asks. | Workstream 9. |
 | D20 | How does the package carry `cbor2` and `aioesphomeapi`? | Answered, 2026-12-05: as an optional extra named `station`, which the `dev` extra includes so that the unit suite can import them. The image installs no extras, so it doesn't carry them before the bridge uses them. Workstream 9 then chooses between making them requirements of every bridge and keeping the extra for bridges that have a station. | Workstreams 2, 3, and 9. |
 
@@ -211,8 +213,7 @@ the largest mapping needs 223 when a spool has five secondary colors, so
 `write` refuses such a spool.
 
 The Prusament factory tag, read at the station on 2026-12-05, has the
-size the station writes: its capability container is `E1 40 27 01`, and
-the NDEF terminator is the last byte. Its aux region is an empty map at
+size the station writes: its capability container is `E1 40 27 01`. Its aux region is an empty map at
 byte 276, the start of block 69. It differs from a station tag in three
 ways: its NDEF message has a URI record before the
 `application/vnd.openprinttag` record, its payload fills the tag, and the
@@ -566,7 +567,7 @@ them over a fake device and a fake Spoolman, and the integration suite
 runs an import, an attach, and a write over a fake device against
 Spoolman 0.27.1 (M13 to M15). Spoolman's decoder reads the written image
 as the spool. On 2026-12-06 all four commands ran on the station against a
-throwaway Spoolman 0.27.1, which are the results below. Workstream 5 hasn't
+throwaway Spoolman 0.27.1. The results are below. Workstream 5 hasn't
 started. For workstreams 1 and 2, these
 ran on hardware on 2026-12-05, with the fork's fix. The reads and writes went through the station client and
 `script/tag-station`:
@@ -611,9 +612,12 @@ The Prusa app on Android read that test tag as the station's layout changed:
 | The same fields, 288 bytes, a 248-byte payload | No | Short | Read |
 | The same fields, a 312-byte container, a payload capped at 255, zeros after the terminator | No | Short | Read |
 
-So the app refuses an OpenPrintTag record in the long form, which a payload
-over 255 bytes needs, and it doesn't need the URI record. The station
-writes the last layout (D18).
+So the likely cause of the failure is the long form, which a payload over
+255 bytes needs. The four images don't separate the long form from the
+payload size, and the run covers one phone, one app version, and one test
+tag. The app read the short form with and without the URI record. The
+station writes the last layout (D18). The image the app read is
+`tests/fixtures/station-written-tag.bin`.
 
 ## Upstream
 
@@ -673,10 +677,12 @@ at the version named:
 These are inferred or untested:
 
 - No tag the station wrote has been loaded on a printer. The Prusa app
-  reads one, and Spoolman's decoder reads the codec's images. Workstream 5
+  on one Android phone has read one test tag the station wrote, and
+  Spoolman's decoder reads the codec's images. Workstream 5
   is the check.
 - What the printer does with a record in the long form isn't checked. The
-  app refuses it, and the station doesn't write it.
+  app answered "scan failed" to it on one phone, and the station doesn't
+  write it.
 - On Core One and Core One L builds, a tag whose name isn't a preset's
   may always stop at the tag's detail screen, whatever temperatures it
   carries. Those builds start `requires_ht_idler_door` as missing, and no

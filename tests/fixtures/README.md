@@ -4,6 +4,12 @@
 312 bytes from block 0, as the tag station's `read_tag` returned it on 2026-12-05. The
 tag station never writes to that tag, so the file stays a record of a factory tag.
 
+`station-written-tag.bin` is the image `script/tag-station` wrote to a test ICODE SLIX2 tag
+on 2026-12-06, 312 bytes in the capped layout (a record payload of at most 255 bytes, then
+zeros after the terminator). It holds a made-up spool in a throwaway Spoolman: "Test
+Vendor", "Station Orange", PETG. The Prusa app on one Android phone then read the tag.
+`test_reencodes_the_station_written_tag_byte_for_byte` checks that the encoder reproduces it.
+
 ## OpenPrintTag images
 
 `openprinttag/` holds the images that `tests/test_openprinttag.py` decodes and encodes.
