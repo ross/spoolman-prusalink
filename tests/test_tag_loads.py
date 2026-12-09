@@ -171,8 +171,8 @@ async def test_s15_a_tag_from_the_shelf_moves_its_spool_in(tmp_path, caplog):
     assert fake.used == {20: [50.0]}
     station.tool.extruded += 30
     await bridge.poll()
-    claimed = events(tmp_path, "claimed")
-    assert [(r["spool"], r["replaced"], r["tag"]) for r in claimed] == [(21, 20, True)]
+    claimed = events(tmp_path, "tag_claimed")
+    assert [(r["spool"], r["replaced"]) for r in claimed] == [(21, 20)]
     assert fake.used == {20: [50.0, -50.0], 21: [50.0, 30.0]}
     assert fake.spools[20]["location"] is None  # Evicted.
     st = bridge.printers[0].tools[0]

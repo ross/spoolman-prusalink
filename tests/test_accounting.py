@@ -2155,7 +2155,7 @@ def test_a_fresh_tag_of_another_spool_assigns_it_once_it_is_in_the_location():
     res = account(res.state, BOOT, r(210, tag(U9), 1, 120), loc(7), tag=owner)
     assert res.state.tagged == 9 and res.events == []
     res = account(res.state, BOOT, r(230, tag(U9), 1, 120), loc(7, 9), tag=owner)
-    assert res.events == [ev.Claimed(9, 7, None, ((7, 90),), "unload", tag=True)]
+    assert res.events == [ev.TagClaimed(9, 7, None, ((7, 90),), "unload")]
     assert res.charges == [
         Charge(9, 90, "tagged usage since load"),
         Charge(7, -90, "moved to tagged spool"),
@@ -2169,7 +2169,7 @@ def test_a_fresh_tag_of_another_spool_assigns_it_once_it_is_in_the_location():
 
 def test_a_tagged_spool_already_in_the_location_is_taken_at_once():
     res = account(unloaded_7(), BOOT, r(200, tag(U9), 1, 120), loc(7, 9), tag=TagOwner(U9, (9,)))
-    assert kinds_of(res) == [EventKind.TAG_ASSIGNED, EventKind.CLAIMED]
+    assert kinds_of(res) == [EventKind.TAG_ASSIGNED, EventKind.TAG_CLAIMED]
     assert (res.state.active, res.state.tagged) == (9, None)
 
 
@@ -2187,7 +2187,7 @@ def test_a_fresh_tag_takes_the_place_of_the_staged_spool():
     res = account(state, BOOT, r(200, tag(U9), 1, 120), loc(8), tag=owner)
     assert res.events == [ev.TagAssigned(9, 8)]
     res = account(res.state, BOOT, r(210, tag(U9), 1, 120), loc(8, 9), tag=owner)
-    assert res.events == [ev.Claimed(9, 8, None, ((8, 80),), "unload", tag=True)]
+    assert res.events == [ev.TagClaimed(9, 8, None, ((8, 80),), "unload")]
     assert (res.state.active, res.state.evict) == (9, (8,))
 
 
@@ -2201,7 +2201,7 @@ def test_a_fresh_tag_of_the_spool_being_evicted_takes_it_back():
     )
     # Spool 7 is still in the location, awaiting eviction, and its tag is loaded.
     res = account(state, BOOT, r(200, tag(U7), 1, 120), loc(7, 8), tag=TagOwner(U7, (7,)))
-    assert kinds_of(res) == [EventKind.TAG_ASSIGNED, EventKind.CLAIMED]
+    assert kinds_of(res) == [EventKind.TAG_ASSIGNED, EventKind.TAG_CLAIMED]
     assert (res.state.active, res.state.assigned, res.state.evict) == (7, 7, (8,))
 
 
@@ -2218,7 +2218,7 @@ def test_a_fresh_tag_with_nothing_active_assigns_its_spool():
     res = account(state, BOOT, r(200, tag(U9), 1, 120), loc(), tag=owner)
     assert res.events == [ev.TagAssigned(9, None), ev.HoldUnassigned()]
     res = account(res.state, BOOT, r(230, tag(U9), 1, 120), loc(9), tag=owner)
-    assert res.events[0] == ev.Claimed(9, None, None, (), "unload", tag=True)
+    assert res.events[0] == ev.TagClaimed(9, None, None, (), "unload")
     assert res.charges == [Charge(9, 110, "extruded")]
 
 

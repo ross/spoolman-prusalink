@@ -99,6 +99,7 @@ from .events import (
     SwapUnconfirmed,
     TagArchived,
     TagAssigned,
+    TagClaimed,
     TagConfirmed,
     TagInUse,
     TagRefusal,
@@ -951,9 +952,7 @@ class _Poll:
         replaced, deleted = current.active, current.deleted_spool
         moved, since = self.take(spool, "tagged")
         self.event(
-            Claimed(
-                spool, replaced, None if replaced is not None else deleted, moved, since, tag=True
-            )
+            TagClaimed(spool, replaced, None if replaced is not None else deleted, moved, since)
         )
         current.tagged = None
         current.staged_notice = None

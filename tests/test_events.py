@@ -141,7 +141,7 @@ MESSAGES = [
         "unload_count 2 -> 1, extruded_at_unload=150, charged=100, extruded=200",
     ),
     (
-        ev.Claimed(9, 7, None, ((7, 30),), "unload", tag=True),
+        ev.TagClaimed(9, 7, None, ((7, 30),), "unload"),
         "spool 9 loaded from its tag in place of spool 7: moved 30 mm from spool 7 (usage "
         "since the last unload)",
     ),
@@ -216,7 +216,6 @@ def test_fields_are_the_dataclass_fields():
         "deleted_spool": None,
         "moved": ((7, 550),),
         "since": "unload",
-        "tag": False,
     }
     assert ev.HoldEmpty().fields() == {}
 

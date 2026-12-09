@@ -81,6 +81,8 @@ class EventKind(StrEnum):
     TAG_CONFIRMED = "tag_confirmed"
     # A fresh tag load showed a spool that isn't the tool's: the bridge takes it (D10).
     TAG_ASSIGNED = "tag_assigned"
+    # The spool a fresh tag load showed is in the location, and taken as a claim.
+    TAG_CLAIMED = "tag_claimed"
     # A fresh tag load whose UUID no spool in Spoolman has.
     TAG_UNKNOWN = "tag_unknown"
     # Fresh tag loads the bridge won't act on. Each is kept on the tool and flagged.
@@ -287,19 +289,36 @@ class Claimed(Event, kind=EventKind.CLAIMED):
     deleted_spool: int | None  # With no spool active, the deleted one it replaces.
     moved: Moved
     since: str  # "unload" or "reboot": the start of the usage moved.
-    # The claim is a fresh tag load's (`ToolState.tagged`), not the user's.
-    tag: bool = False
 
     @property
     def message(self) -> str:
-        if self.replaced is not None:
-            replaced = f"in place of spool {self.replaced}"
-        elif self.deleted_spool is not None:
-            replaced = f"in place of deleted spool {self.deleted_spool}"
-        else:
-            replaced = "with no spool active"
-        how = "loaded from its tag" if self.tag else "claimed"
-        return f"spool {self.spool} {how} {replaced}: moved {_moved(self.moved, self.since)}"
+        return f"spool {self.spool} claimed {_claimed(self)}"
+
+
+def _claimed(ev: Claimed | TagClaimed) -> str:
+    """Say what a claim, the user's or a tag's, replaced and moved."""
+    if ev.replaced is not None:
+        replaced = f"in place of spool {ev.replaced}"
+    elif ev.deleted_spool is not None:
+        replaced = f"in place of deleted spool {ev.deleted_spool}"
+    else:
+        replaced = "with no spool active"
+    return f"{replaced}: moved {_moved(ev.moved, ev.since)}"
+
+
+@dataclass(frozen=True)
+class TagClaimed(Event, kind=EventKind.TAG_CLAIMED):
+    """The spool a fresh tag load showed is in the location now, and taken as a claim."""
+
+    spool: int
+    replaced: int | None
+    deleted_spool: int | None
+    moved: Moved
+    since: str
+
+    @property
+    def message(self) -> str:
+        return f"spool {self.spool} loaded from its tag {_claimed(self)}"
 
 
 @dataclass(frozen=True)
