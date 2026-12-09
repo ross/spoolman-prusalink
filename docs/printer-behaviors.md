@@ -413,7 +413,7 @@ could notice changes, and a heartbeat every 10 s otherwise.
 
 ## Capture plan
 
-Four sittings, cheap filament, and the production bridge running throughout
+Five sittings, cheap filament, and the production bridge running throughout
 so F10 happens on its own. Rows already Seen live are recorded again,
 because a trace is what the simulator is checked against and the old
 observations are notes. Recorded on 2026-11-16: sitting A's steps 1, 8 and
@@ -425,7 +425,8 @@ sitting D's step 4; sitting A's steps 2, 3 (`F3-load-preset`, then
 sitting C's `F12-no-resume-m600` and `F12-power-panic`, where the
 printer didn't resume either time (see Disagreements).
 
-Still to record: the tag half of sitting B's reload. F4 and the F24 tag
+Still to record: sitting E, which includes the tag half of sitting B's
+reload. F4 and the F24 tag
 check, sitting A's steps 5 and 7, are recorded together as `F4-load-tag`
 (2026-12-08): a menu unload of filament loaded from a tag, then a load from
 another tag. F24's menu-preset half, step 6, is answered by F3 and F48: a
@@ -595,6 +596,28 @@ Expect Spoolman to show the loads. A bridge without BF24's fix also
 charges the empty print's count in step 5, though that filament never
 left the spool: move that count back afterwards, as the rules for
 anything live say.
+
+**Sitting E, tags.** About 30 minutes, two tagged spools, and one short
+print. It needs the tag reader, so it can't be recorded after the INDX
+upgrade. It runs with the bridge's tag checks in
+[live-checks.md](live-checks.md#tag-loads), which say what the bridge
+should do at each step. Start and stop the probe for each row.
+
+1. **F4 after a print.** Let a short print finish, dismiss `FINISHED`,
+   unload from the menu, and load the other spool from its tag. Check that
+   the status shows no job from the unload to the load's end: the bridge
+   acts on a tag only when none shows.
+2. **F28 with a tag.** With the tool empty, start a print at the printer
+   and load a tagged spool at the filament-not-inserted screen. Check
+   whether the load takes the tag's type, UUIDs and `tag` object, and what
+   the status reads between the load and the print's start.
+3. **F24 across a filament change.** This is the tag half of sitting B's
+   step 2: during a print, Tune > Change filament, and reload with a
+   different tagged spool. Check whether the type, `instance_uuid`,
+   `material_uuid` and `tag` object are the old spool's or the new one's.
+   The source says the old one's. After the print, read the new spool's
+   tag at the tag station and compare its consumed weight with the
+   print's usage: it shows which tag the printer wrote the usage to.
 
 **When the INDX arrives.** Two F48 traces need it. `F48-indx-docked-pull`:
 with no tool picked, pull the filament of a docked tool by hand, and expect

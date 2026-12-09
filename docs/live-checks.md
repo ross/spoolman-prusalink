@@ -34,10 +34,45 @@ what the simulator is checked against and a log read by eye isn't.
    print of 200 g or more and compare with Spoolman's used weight. The first
    attempt was inconclusive on a small print. Nothing in the simulator can
    stand in for this: it's the firmware's counter against a scale.
-4. **A second printer.** Only when there is one with this firmware. For the
+4. **Tag loads (workstream 8 of [nfc-tags.md](nfc-tags.md)).** The bridge
+   assigns a spool from a fresh tag load and lets a spool's own tag
+   confirm a swap. Both suites cover it against the simulator. The table
+   below is the check on the printer, and it has to run before the INDX
+   upgrade, whose firmware has no tag reader. Run the printer's side of
+   it, sitting E in printer-behaviors.md, in the same sitting.
+5. **A second printer.** Only when there is one with this firmware. For the
    foreseeable future that's the INDX upgrade, which also brings multi-tool
    behavior the simulator copies from source only. Cross-printer rows X1 to
    X16 and the multi-tool rows get end-to-end tests meanwhile.
+
+## Tag loads
+
+Run these with current `main` on whale and the probe recording. Leave at
+least one poll, 60 s while the printer is idle, between an unload and the
+tag load, except where a step says otherwise, and one more before a print.
+Use two tagged spools: A, which starts loaded and assigned, and B, which
+starts on a shelf. The bridge logs `tag_assigned` at the poll that shows
+the tag, moves the spool in Spoolman, and logs `tag_claimed` at the next
+poll.
+
+| # | Row | Do | Expect | Status |
+| --- | --- | --- | --- | --- |
+| 1 | S15 | Unload A. Load B from its tag. Change nothing in Spoolman. | B moves into the tool's location, and A moves out. B is charged from the unload. Neither spool is flagged. | To run |
+| 2 | S4 | Unload B. Load B again from its tag. | The unconfirmed-swap flag clears. Nothing moves. The next print charges nothing provisionally. | To run |
+| 3 | S16 | Unload B. Before the next poll, move A into the location in Spoolman, leave B there, and load B from its tag. | The bridge keeps B (`tag_kept`) and confirms its swap. A moves to no location. Neither spool is flagged. | To run |
+| 4 | S15 | Unload B. Before the next poll, move B to a shelf in Spoolman and load B from its tag. | B moves back into the location and is charged from the unload, one poll later. | To run |
+| 5 | S17 | Archive a spare tagged spool in Spoolman. Unload, then load it from its tag. | The bridge moves and charges nothing for that spool, and flags it as archived. Unarchive it afterward. | To run |
+| 6 | S15 | Finish or cancel a print, dismiss its screen, unload, and load the other spool from its tag. | As check 1. If the printer still shows a job at the unload, the tag does nothing: record what the status read. | To run |
+| 7 | S15 | With the tool empty, start a print at the printer and load a tagged spool at the preview's question. | Unknown. Record whether the printer reads the tag there, and whether the bridge assigns the spool before the print starts. | To run |
+| 8 | P4 | During a print, run Tune > Change filament and reload with the other tagged spool. | The printer reports the old spool's UUID again. The bridge confirms and moves nothing, and flags as it does for any filament change. | To run |
+
+For each check, record what the rules below list, and set the row's status
+to the date and the spool IDs. A check that fails gets an entry in
+[bridge-findings.md](bridge-findings.md).
+
+These can't run with one printer and one tag for each spool: a tag that
+takes its spool from another printer (X17, X18), and two spools with one
+UUID (S18). Both suites cover them.
 
 ## Rules for anything live
 
