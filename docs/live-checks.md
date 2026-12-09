@@ -10,7 +10,11 @@ scenario's behaviors are traced, its end-to-end test in `integration/` is
 the record, and it runs on every CI turn.
 
 This document shrinks as traces land, and goes away when the integration
-tests cover every scenario row.
+tests cover every scenario row. "Tag loads" is the exception: its rows are
+end to end already, but the tag behaviors they rest on aren't all traced,
+and the tag reader goes with the INDX upgrade. So the bridge's side is
+checked once on the printer, and the section goes once each of its checks
+has run, before that upgrade.
 
 ## Sessions done
 
@@ -25,8 +29,10 @@ what the simulator is checked against and a log read by eye isn't.
 
 ## What is still live
 
-1. **Traces.** The capture plan in printer-behaviors.md: one idle session,
-   one short-print session, and one power cut. That document has the steps.
+1. **Traces.** What the capture plan in printer-behaviors.md still has to
+   record: sitting E, the tag loads, which runs with the checks below; the
+   power-panic resume (F12, then F13), which waits on why the printer didn't
+   resume; and F27, in no sitting yet. That document has the steps.
 2. **Power-panic resume (P12).** Part of the power cut in the capture plan.
    The trace shows whether the job ID survives (Q5 in scenarios.md) and what
    the counters and state do on the way back.
@@ -43,36 +49,129 @@ what the simulator is checked against and a log read by eye isn't.
 5. **A second printer.** Only when there is one with this firmware. For the
    foreseeable future that's the INDX upgrade, which also brings multi-tool
    behavior the simulator copies from source only. Cross-printer rows X1 to
-   X16 and the multi-tool rows get end-to-end tests meanwhile.
+   X18 and the multi-tool rows get end-to-end tests meanwhile.
 
 ## Tag loads
 
-Run these with current `main` on whale and the probe recording. Leave at
-least one poll, 60 s while the printer is idle, between an unload and the
-tag load, except where a step says otherwise, and one more before a print.
-Use two tagged spools: A, which starts loaded and assigned, and B, which
-starts on a shelf. The bridge logs `tag_assigned` at the poll that shows
-the tag, moves the spool in Spoolman, and logs `tag_claimed` at the next
-poll.
+Run these checks in order, with current `main` on whale and the probe
+recording. Each check starts from the state the one before leaves, which its
+Leaves cell gives. Sitting E in printer-behaviors.md is the printer's side of
+checks 10 to 12, so run it in the same sitting. The checks use four spools:
 
-| # | Row | Do | Expect | Status |
-| --- | --- | --- | --- | --- |
-| 1 | S15 | Unload A. Load B from its tag. Change nothing in Spoolman. | B moves into the tool's location, and A moves out. B is charged from the unload. Neither spool is flagged. | To run |
-| 2 | S4 | Unload B. Load B again from its tag. | The unconfirmed-swap flag clears. Nothing moves. The next print charges nothing provisionally. | To run |
-| 3 | S16 | Unload B. Before the next poll, move A into the location in Spoolman, leave B there, and load B from its tag. | The bridge keeps B (`tag_kept`) and confirms its swap. A moves to no location. Neither spool is flagged. | To run |
-| 4 | S15 | Unload B. Before the next poll, move B to a shelf in Spoolman and load B from its tag. | B moves back into the location and is charged from the unload, one poll later. | To run |
-| 5 | S17 | Archive a spare tagged spool in Spoolman. Unload, then load it from its tag. | The bridge moves and charges nothing for that spool, and flags it as archived. Unarchive it afterward. | To run |
-| 6 | S15 | Finish or cancel a print, dismiss its screen, unload, and load the other spool from its tag. | As check 1. If the printer still shows a job at the unload, the tag does nothing: record what the status read. | To run |
-| 7 | S15 | With the tool empty, start a print at the printer and load a tagged spool at the preview's question. | Unknown. Record whether the printer reads the tag there, and whether the bridge assigns the spool before the print starts. | To run |
-| 8 | P4 | During a print, run Tune > Change filament and reload with the other tagged spool. | The printer reports the old spool's UUID again. The bridge confirms and moves nothing, and flags as it does for any filament change. | To run |
+- **A** and **B**, tagged. A starts loaded and in the tool's location, and B
+  starts on a shelf.
+- **C**, a spare tagged spool, on a shelf. Check 2 archives it, and check 5
+  uses its record.
+- **T**, a throwaway spool in Spoolman with no tag and no location, for
+  checks 3 and 5.
 
-For each check, record what the rules below list, and set the row's status
-to the date and the spool IDs. A check that fails gets an entry in
+By default the bridge polls every 60 s while the printer is idle, and every
+30 s after a poll reads it busy, as an unload or a load does (`poll_idle` and
+`poll_printing`). Whale's config can change both, so tell one poll from the
+next by the log, not the clock. Most checks start by waiting for the poll
+that records the unconfirmed swap, which logs this warning:
+
+> [location] filament unloaded but Spoolman still assigns spool N; if a
+> different spool went in, move it into this tool's location before the next
+> print starts
+
+Each tag event logs one line, after the tool's location in brackets. Its
+kind, such as `tag_assigned`, goes only to the ledger, so search the log for
+the line's text. N and M stand for spool IDs, X for a length, and U for the
+tag's instance UUID.
+
+| Kind | Level | Log line |
+| --- | --- | --- |
+| `tag_assigned` | INFO | the tag loaded is spool N's: moving it into this location and taking it as the spool loaded in place of spool M |
+| `tag_claimed` | INFO | spool N loaded from its tag in place of spool M: moved X mm from spool M (usage since the last unload) |
+| `tag_kept` | INFO | the tag loaded is spool N's, which is still in this location: keeping it as the spool loaded, and moving spool M out |
+| `tag_confirmed` | INFO | the tag loaded is spool N's: the unload was a reload of the same spool, so the X mm charged to it since the unload stays there |
+| `tag_archived` | WARNING | the tag loaded has instance UUID U, which archived spool N has; not unarchiving, moving or charging it |
+| `tag_shared` | WARNING | the tag loaded has instance UUID U, which spools N and M have; not taking any of them as loaded |
+| `tag_unknown` | INFO | the tag loaded has instance UUID U, which no spool in Spoolman has; import its spool, or attach the tag to its spool, at the tag station |
+
+With no spool active, `tag_assigned` ends at "the spool loaded", and
+`tag_claimed` says "with no spool active" instead of "in place of spool M".
+Note 2 gives a third form of `tag_assigned`. When the bridge moves a tagged
+spool in, it also logs "moved spool N here from 'Shelf': its tag was
+loaded", and when it moves a spool out, "moved spool M to no location", or
+to the configured `eviction_location`.
+
+Checks 1, 8 and 10, and check 11 when the printer reads the tag in time,
+take two polls: `tag_assigned` at the poll that first shows the tag, after
+which the bridge moves the spool in, and `tag_claimed` at the next poll. The
+other checks act at the poll that first shows the tag.
+
+| # | Row | Do | Expect | Leaves | Status |
+| --- | --- | --- | --- | --- | --- |
+| 1 | S15 | Unload A, and wait for the poll that records the unconfirmed swap. Load B from its tag. Change nothing in Spoolman. | `tag_assigned` for B in place of A, and B moves into the location. At the next poll, `tag_claimed`: B is charged from the unload, and A moves out. Neither spool is flagged. | B loaded and active. A out of the location. | To run |
+| 2 | S17 | Archive C in Spoolman. Unload B, and wait for the poll that records the unconfirmed swap. Load C from its tag, and wait for `tag_archived`. Unload C, unarchive it, and load B from its tag. Move the usage of C's load from B to C. | `tag_archived` for C, and C is flagged as archived until its unload. Nothing unarchives, moves or charges C: B stays active, is charged for C's load, and keeps the unconfirmed-swap flag. B's own tag then gives `tag_confirmed`, which clears B's flag. | B loaded and active, with no flag. | To run |
+| 3 | S18 | Unload B, and wait for the poll that records the unconfirmed swap. Set T's instance UUID to B's in Spoolman. Load B from its tag, and wait for `tag_shared`. Clear T's instance UUID. | `tag_shared`, naming B and T. Nothing moves. B and T are flagged, each naming the other, and B keeps the unconfirmed-swap flag. | B loaded and active. Its flags and T's last until the next unload. | To run |
+| 4 | S19 | Unload B, and wait for the poll that records the unconfirmed swap. Note B's instance UUID, and clear it in Spoolman. Load B from its tag, and wait for `tag_unknown`. Set B's instance UUID back. | The unload clears check 3's flags. `tag_unknown` for B's UUID. Nothing moves, and B keeps the unconfirmed-swap flag, as in S4 without a tag. | B loaded and active, with the unconfirmed-swap flag. | To run |
+| 5 | S11, S15 | Unload B, and wait for the poll that records the unconfirmed swap. Move T and C into the tool's location in Spoolman, and wait for the warning "location holds spools ...; skipping until it's clear which one is loaded". Load B from its tag, wait 60 s after the load ends, and move T and C back out. | While three spools are in the location the bridge skips the tool, so the tag does nothing: no `tag_confirmed`, and B keeps the unconfirmed-swap flag. Once T and C are out, the load's usage, held while the tool was skipped, is charged to B. Another unload and reload tries again, as checks 6 and 7 do. | B loaded and active, with the unconfirmed-swap flag. | To run |
+| 6 | S4, S15 | Unload B, and wait for the poll that records the unconfirmed swap. Restart the bridge (`ssh whale sudo /usr/local/bin/docker restart spoolman-prusalink`), then load B from its tag. | No tag line: a restart is a blind spell, so the tag confirms and moves nothing (Q13). B keeps the unconfirmed-swap flag. | B loaded and active, with the unconfirmed-swap flag. | To run |
+| 7 | S16 | Unload B, and wait for the poll that records the unconfirmed swap. Load B from its tag, and as the load's purge starts, move A into the location in Spoolman, leaving B there (note 1). | `tag_kept` and `tag_confirmed` in one poll: B stays active, and A moves out. No spool is flagged. A miss is correct too, and note 1 says what it logs. | B loaded and active. A out of the location. | To run |
+| 8 | S15 | Unload B. Move B to a shelf in Spoolman, then load B from its tag. | `tag_assigned` for B, and B moves back into the location. At the next poll, `tag_claimed`, and B is charged from the unload. This holds whether or not a poll saw the unload before the move; only the lines differ (note 2). | B loaded and active. | To run |
+| 9 | S4 | Unload B, and wait for the poll that records the unconfirmed swap. Load B again from its tag. | `tag_confirmed` for B, and the unconfirmed-swap flag clears. Nothing moves. | B loaded and active, with no flag. | To run |
+| 10 | S4, S15 | Run a short print with B, and let it finish. Unload from the finished screen before dismissing it, if the printer allows; if it doesn't, dismiss the screen, unload, and note that. Load A from its tag. | No `swap_assumed` at the print's start, since check 9 confirmed B (S4). After the load, as check 1 with A and B swapped. If the status shows a job at the unload, see note 3. | A loaded and active. B out of the location. | To run |
+| 11 | S15 | Unload A, pull its filament out of the sensor, and wait for the poll that records the unconfirmed swap. Start a print of about ten minutes at the printer. Choose Print at the warning that the tool has no filament, then Yes at the filament-not-inserted screen, and load B from its tag. Wait at the color question for 60 s, then let the print go on. | One of the three cases in note 4; record which. In the first, `tag_assigned` for B in place of A, then `tag_claimed`. | B loaded and active, printing, once note 4's claim is done. | To run |
+| 12 | P4 | During check 11's print, run Tune > Change filament, and reload with A from its tag. After the print, move A into the location in Spoolman. | The bridge confirms nothing and moves nothing: the swap stays open and flagged until the next print start (P4). The rest of the print is charged to B. Moving A in afterward confirms the swap, moves that usage to A, and moves B out (P2). | A loaded and active. B out of the location. | To run |
+
+Notes:
+
+1. Check 7 needs the poll that first shows B's tag to be the first to show
+   A in the location. The printer shows a tag's filament only once the
+   nozzle has heated and the purge starts (F4), so move A in then. Two
+   misses are correct behavior too (S16):
+   - A poll sees A before the tag: `swap_confirmed` ("swap confirmed: X mm
+     moved from spool B to A"), and B moves out. The tag then gives
+     `tag_assigned` for B in place of A and `tag_claimed`, as in check 1,
+     and A moves out. The spools end as the hit leaves them.
+   - A poll sees the tag before A: `tag_confirmed` alone, as in check 9.
+     A is then only staged ("spool A staged; still charging spool B until
+     the printer reports an unload"). Move A out of the location before
+     check 8, or its unload commits the swap to A.
+2. The poll that first shows B out of the location decides the lines of
+   check 8. When a poll saw the unload first, and the next poll is the
+   first to show both the move and the tag, `tag_assigned` reads "the tag
+   loaded is spool B's, which was moved out of this location since the
+   unload: moving it back in and taking it as the spool loaded". Otherwise
+   B is no longer active by then: a poll logs "spool B is no longer in the
+   location; holding usage until a spool is assigned, which also takes the
+   X mm since the unload", or, at the unload itself, "spool B unloaded with
+   no spool in the location; holding usage until one is assigned".
+   `tag_assigned` then reads "the tag loaded is spool B's: moving it into
+   this location and taking it as the spool loaded", and `tag_claimed` says
+   "with no spool active".
+3. If the status shows a job at check 10's unload, the bridge takes the
+   unload as a runout, and the tag does nothing. Record what the status
+   read. Then move A into the location in Spoolman: the bridge confirms the
+   swap to A, moves the usage since the unload to it, and moves B out (P2).
+4. Whether the preview's load reads the tag is the printer's side, sitting
+   E's step 2. The bridge's side follows from the code and the
+   `F28-load-then-decline` trace, in which the load reads `BUSY` with no
+   `job`:
+   1. The printer reads the tag, and a poll lands in the load:
+      `tag_assigned` for B in place of A, then `tag_claimed` at the next
+      poll, even with the job showing by then. Waiting at the color question
+      makes this the case whenever the printer reads the tag.
+   2. The printer reads the tag, and no poll lands in the load: the tag
+      waits while the job shows, and the print's start ends its chance. A
+      gets `swap_assumed` and a provisional charge.
+   3. The printer doesn't read the tag: it's a menu load, and the print's
+      start gives A `swap_assumed` and a provisional charge, as in S4
+      without a tag.
+
+   In cases 2 and 3, claim B, as Claims in the README says: the claim moves
+   the usage since the unload to B, and moves A out.
+
+For each check, record what the rules below list, and set the check's Status
+cell in this table to the date and the spool IDs. Scenario rows don't take
+live results (scenarios.md). A check that fails gets an entry in
 [bridge-findings.md](bridge-findings.md).
 
-These can't run with one printer and one tag for each spool: a tag that
-takes its spool from another printer (X17, X18), and two spools with one
-UUID (S18). Both suites cover them.
+X17 and X18 can't run here: each needs a second printer with a tag reader.
+Both suites cover them.
 
 ## Rules for anything live
 
@@ -111,6 +210,6 @@ ledger afterwards:
 - **M1, M3, M3a, M4, M6, S5, S13, S9, P8, P10, P11, W2 to W9, W11, W12**: bridge
   and Spoolman logic over printer behaviors that are traced or seen. They
   go straight to end-to-end tests, as scenarios.md tracks.
-- **X1 to X16**: no second printer; end-to-end tests with two simulated
+- **X1 to X18**: no second printer; end-to-end tests with two simulated
   printers.
 - **B3, B4, M7**: known limits or deployment problems, as scenarios.md says.

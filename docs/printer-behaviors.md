@@ -81,7 +81,7 @@ Each row says what the probe should see for tool 0. "Counted" means
 | F16 | Other unload paths | Stuck filament counts an unload only if the user picks Unload. Pulling filament out during a load counts only after the type has been set (the purge). The color-wrong retry or eject doesn't count. Clearing a type that's already hidden counts nothing. | `pause.cpp:1213-1223, 1881-1888, 994-1012`; `store_definition.cpp:258-272`. Also counted: cold pull (`M1702.cpp:394`), XL multi-change (`multi_filament_change.cpp:199-205`), `M865 L` with a type that resolves to none (`M865.cpp:194-195`). | Not modeled beyond F2, F8 and F37. With an MMU, stuck filament's Unload writes none on the selected slot, which counts (`pause.cpp:1143-1149, 1205-1215`); the simulator refuses a jam with the MMU on, and BF15 records it. | From source. Check when they happen. |
 | F17 | Stock firmware, MINI, MK3.5 | 404 on `/api/v1/filament`, or 200 with `material` and no counters. From `2ef028181`, that 200 carries `sensors_enabled` and each tool's `filament_present` too (F47, F48). | Stock firmware has no endpoint. The fork builds the renderer and routes the endpoint on every build (`lib/WUI/CMakeLists.txt:18`, `prusa_link_api_v1.cpp:172-174` at `2ef028181`), and only the counters and `boot_id` sit under `HAS_FILAMENT_TRACKER()` (`filament_renderer.cpp:121-124, 140-145`). The MINI and MK3.5 have a photoelectric extruder sensor (`ProjectOptions.cmake:290`). | `firmware` mode | Other hardware. |
 | F18 | API faults | 401 without the key; 500 on an internal error; connection refused while off; a hang on a stuck network. | nhttp. | `set_fault()`, `set_power()` | Seen live (401 and off, C1); the rest from source. |
-| F24 | The filament type across an unload | After an unload while idle, the next load sets a fresh type: a menu preset with no `material_uuid`, `package_uuid` or `tag` object, or a tag read with the tag's values and markers. Only a filament change during a print (a runout, a jam, or Tune > Change filament) reloads the type it had before the unload, tag markers included. | M600 reloads the tool's current type, or `for_tool_heuristic`'s guess, which falls back to the previously loaded type (`src/marlin_stubs/pause/M600.cpp:282-290`, `src/common/filament_tools.cpp:15-45`). An idle load takes the type from a preheat pick or a tag read (`M701_load`, `src/marlin_stubs/pause/M701_2.cpp:66-98`). An idle Change filament unloads, then asks for a new type (`M1600_change_filament`, `M701_2.cpp:240-323`). A menu unload and the idle sensor clear (F14) set the type to none. | `load()`: a load needs a source outside a runout reload | From source for a filament change. The idle halves are in traces: a menu load after an unload carries no UUIDs (`F3-load-preset`, `F48-unload-load`), and a tag load after a menu unload carries the new tag's name, color, temperatures, `instance_uuid` and `material_uuid`, then a `tag` object, with nothing kept from the tag unloaded before it (`F4-load-tag`, 2026-12-08). Neither tag in that trace reported a `package_uuid`. The `F4-load-tag` replay passes, and no replay compares `material_uuid`, `package_uuid` or the `tag` object; unit tests in `simulator/tests/test_model.py` check the simulator's against the printer's values. The bridge relies on it: a runout leftover needs an unload during a print (Q11 in scenarios.md). Sitting B, step 2. |
+| F24 | The filament type across an unload | After an unload while idle, the next load sets a fresh type: a menu preset with no `material_uuid`, `package_uuid` or `tag` object, or a tag read with the tag's values and markers. Only a filament change during a print (a runout, a jam, or Tune > Change filament) reloads the type it had before the unload, tag markers included. | M600 reloads the tool's current type, or `for_tool_heuristic`'s guess, which falls back to the previously loaded type (`src/marlin_stubs/pause/M600.cpp:282-290`, `src/common/filament_tools.cpp:15-45`). An idle load takes the type from a preheat pick or a tag read (`M701_load`, `src/marlin_stubs/pause/M701_2.cpp:66-98`). An idle Change filament unloads, then asks for a new type (`M1600_change_filament`, `M701_2.cpp:240-323`). A menu unload and the idle sensor clear (F14) set the type to none. | `load()`: a load needs a source outside a runout reload | From source for a filament change. The idle halves are in traces: a menu load after an unload carries no UUIDs (`F3-load-preset`, `F48-unload-load`), and a tag load after a menu unload carries the new tag's name, color, temperatures, `instance_uuid` and `material_uuid`, then a `tag` object, with nothing kept from the tag unloaded before it (`F4-load-tag`, 2026-12-08). Neither tag in that trace reported a `package_uuid`. The `F4-load-tag` replay passes, and no replay compares `material_uuid`, `package_uuid` or the `tag` object; unit tests in `simulator/tests/test_model.py` check the simulator's against the printer's values. The bridge relies on it: a runout leftover needs an unload during a print (Q11 in scenarios.md). Sitting E, step 3. |
 | F25 | A color written to the type | `color` reads back with each channel cut to 5 bits and widened again: `O"#73767d"` reads `#73737b`. A color that is already 5-bit, such as `#73737b`, reads back as written. | `M865` keeps the full color (`src/marlin_stubs/M865.cpp:119-120`), and the rounding happens when the type is stored: an ad-hoc type's color is kept as `Color555` (`src/common/filament.cpp:341-343, 392`, `filament_eeprom.hpp:99-109`). `from_rgb` keeps each channel's top 5 bits and `to_color` widens them as `(v << 3) \| (v >> 2)` (`src/common/utils/color555.hpp:23-54`). The picked color of a menu load (`filament_to_load.cpp:13-29`) and a tag's color are stored the same way. Only an ad-hoc type has a color. `/api/v1/filament` reports what is stored (`lib/WUI/nhttp/filament_renderer.cpp:46-48`). | `SimTool.store()` | From source. `tests/test_color_drift.py` pins the pair above as a printer readback. |
 | F26 | Auto-retract and ramming | After an idle load and at a print's end, `extruded` grows about 23 mm on a Core One L and nothing more until the next forward move, which counts about 15 mm more than it feeds. A menu unload right after that counts nothing before the unload; one after a manual feed counts about 23 mm first. A runout during a print counts about 7 mm before the unload. A reboot keeps the stored distance, so the same holds after one. With an MMU, Load To Nozzle auto-retracts on the slot it loaded, and the MMU's unload then only relieves the pressure (F41). | The auto-retract runs the `auto_retract` ramming sequence and stores how far it left the filament retracted, 55 mm on a Nextruder (`src/feature/auto_retract/auto_retract.cpp`, `src/feature/ramming/ramming_sequence.cpp`). A sequence that starts with a feed first feeds back what's retracted (`fully_deretract` in `src/common/mapi/motion.cpp`), so the tracker's gap is 0 when it starts; its feeds past the gap count 23 mm. It's skipped when already retracted 20 mm or more, for flexible filament, and when the user turns it off. Every forward move feeds the stored distance back first (`planner.cpp`). It follows an idle load (`load_finalize_process` in `src/marlin_stubs/pause/pause.cpp`) and the end of every print, the sync job included (`pre_finalize_print` in `src/common/marlin_server.cpp`). An unload rams with the `unload` sequence unless already auto-retracted, a runout with the `runout` one (`ram_sequence_process` in `pause.cpp`). At boot, a stored distance sets the tracker's gap; with none stored, the gap starts at 0 and reports no retracted distance until a feed reaches the nozzle (`marlin_server.cpp`). Setting the type to none forgets the stored distance (`store_definition.cpp`). INDX stores 8 mm, skips the print's end, and unloads with a 2 mm purge and no cold path. | `_auto_retract_steps()`, `_unload_steps()`, `boot()`, `SimPrinter.auto_retract` | From source. The F10b and F10c traces start auto-retracted. The 2026-11-16 traces agree with the source's counts: in `F28-load-then-decline` the sync job after the preview's load counted 21 mm at its end, the auto-retract the load skipped; in `F29-sensors-off-print` a cancel's park counted 22 mm on an empty tool, and the next menu load counted 14 mm first as the stored 55 mm fed back past the tracker's 40 mm limit. |
 | F27 | The print preview's checks of an uploaded file | The upload answers 201, and the `job` with its new ID reads `PRINTING` during the scan. When a check fails under a severity that shows, `ATTENTION` with the same `job` in `/api/v1/status`, and `/api/v1/job` 200 with `PAUSED`, until the question is answered; nothing times out. Print: the job runs, after the vent move on a build whose vents must move (F5). Abort: `IDLE` with no `job`, the ID used up, the file kept, nothing parked or moved. A stop during the scan or the start blip ends the same way. Another upload meanwhile: 409, the file kept. With an MMU, a file sliced for an MMU3 fails unless the MMU is Active, so while it connects too (F43). | The ID is taken before the scan (`init` in `src/common/marlin_print_preview.cpp:414-426`, `marlin_server.cpp:2300-2316`). The checks read the first 200 G-code lines, not counting comments and `M486` (`src/common/gcode/gcode_info.cpp:134-144, 432-478`, `gcode_info.hpp:76-79`): `M862.3` by compatibility group, an unquoted name failing; `M862.5` above level 2; `M862.6` matched ignoring case, an unknown or unquoted name failing (`gcode_info.cpp:260-380`, `src/common/gcode/gcode_buffer.cpp:18-34`). Input shaper is required on every build but the iX, and the INDX lock on INDX as a fixed warning (`src/feature/compatibility_checks/gcode_compatibility.cpp:48-153, 368-376`). Each kind has a menu setting, ignore, warn (the default) or abort (`include/common/hw_check.hpp:12-29`), and the worst failed check picks a screen with Abort and Print or Abort alone (`marlin_print_preview.cpp:921-973`, `compatibility_checks_common.cpp:13-27`, `print_preview_phases.hpp:62-63`). The question reads `ATTENTION` with the job (`src/state/printer_state.cpp:228-234, 611-623`). Print goes to `PrintInit` (`marlin_server.cpp:2343-2358`); Abort runs `cleanup_print` to `Idle` (`:2326-2331, 1113-1137`). A stop in the scan or `PrintInit` goes to `Aborting_Preview` and the same `cleanup_print`, with no `pre_finalize_print` (`:1647-1681, 2828-2841`). An `M862` line with no `P` sets no check (`gcode_info.cpp:299-377`). | `SimPrinter.checks`, `preview.py`, `tap_through()`, `cancel()` | From source. Trace `F27-preview` to record: upload a file sliced for another model. |
@@ -425,11 +425,10 @@ sitting D's step 4; sitting A's steps 2, 3 (`F3-load-preset`, then
 sitting C's `F12-no-resume-m600` and `F12-power-panic`, where the
 printer didn't resume either time (see Disagreements).
 
-Still to record: sitting E, which includes the tag half of sitting B's
-reload. F4 and the F24 tag
-check, sitting A's steps 5 and 7, are recorded together as `F4-load-tag`
-(2026-12-08): a menu unload of filament loaded from a tag, then a load from
-another tag. F24's menu-preset half, step 6, is answered by F3 and F48: a
+Still to record: sitting E, whose step 3 is F24 across a filament change
+with a tag. F4 and the F24 tag check, sitting A's steps 5 and 7, are
+recorded together as `F4-load-tag` (2026-12-08): a menu unload of
+filament loaded from a tag, then a load from another tag. F24's menu-preset half, step 6, is answered by F3 and F48: a
 preset load carried no `material_uuid`, `package_uuid` or `tag`. F13 waits
 on the F12 investigation: with no resume at a warm bed, a cold bed's
 question can't be reached.
@@ -490,10 +489,8 @@ fields. Check that `/api/v1/filament` has `sensors_enabled` first.
    you dismiss `FINISHED`. Nothing else happens during it.
 2. During the second print, one row at a time, starting and stopping the
    probe for each: **F6** pause, wait half a minute, resume; **F8** Tune >
-   Change filament, reload the same spool, resume; **F7** cancel. Do F8
-   with the tagged spool loaded from its tag: for **F24**, check that the
-   reload keeps the type it had before, `material_uuid`, `package_uuid`
-   and `instance_uuid` included.
+   Change filament, reload the same spool, resume; **F7** cancel. F24's
+   check across a filament change with a tag is sitting E, step 3.
 3. **F9.** A print sliced with one color change (or the Tune change twice,
    if slicing is a bother). Reload the same spool at the change.
 
@@ -597,27 +594,42 @@ charges the empty print's count in step 5, though that filament never
 left the spool: move that count back afterwards, as the rules for
 anything live say.
 
-**Sitting E, tags.** About 30 minutes, two tagged spools, and one short
-print. It needs the tag reader, so it can't be recorded after the INDX
-upgrade. It runs with the bridge's tag checks in
-[live-checks.md](live-checks.md#tag-loads), which say what the bridge
-should do at each step. Start and stop the probe for each row.
+**Sitting E, tags.** About 90 minutes with the bridge's tag checks in
+[live-checks.md](live-checks.md#tag-loads), which run in the same sitting:
+two prints of about ten minutes, and three tagged spools, of which the
+steps here use two. It needs the tag reader, so it can't be recorded after
+the INDX upgrade. The steps are the printer's side of checks 10 to 12
+there, which say what the bridge should do at each, so run checks 1 to 9
+first. Start the probe as each step's trace, and stop it when the step
+ends.
 
-1. **F4 after a print.** Let a short print finish, dismiss `FINISHED`,
-   unload from the menu, and load the other spool from its tag. Check that
-   the status shows no job from the unload to the load's end: the bridge
-   acts on a tag only when none shows.
-2. **F28 with a tag.** With the tool empty, start a print at the printer
-   and load a tagged spool at the filament-not-inserted screen. Check
-   whether the load takes the tag's type, UUIDs and `tag` object, and what
-   the status reads between the load and the print's start.
-3. **F24 across a filament change.** This is the tag half of sitting B's
-   step 2: during a print, Tune > Change filament, and reload with a
-   different tagged spool. Check whether the type, `instance_uuid`,
-   `material_uuid` and `tag` object are the old spool's or the new one's.
-   The source says the old one's. After the print, read the new spool's
-   tag at the tag station and compare its consumed weight with the
-   print's usage: it shows which tag the printer wrote the usage to.
+1. **F4 after a print.** Start the probe as `F4b-load-tag-after-print`
+   before a short print ends. Let the print finish. Unload from the
+   finished screen before dismissing it, if the printer allows; if it
+   doesn't, mark that, dismiss the screen, and unload from the menu. Load
+   the other spool from its tag. Record what the status read at the
+   unload, and check that it shows no job from the unload to the load's
+   end: the bridge acts on a tag only when none shows.
+2. **F28 with a tag.** Unload from the menu, and pull the filament out of
+   the sensor: the unload leaves it there, and the preview asks nothing
+   while the sensor sees it. Start the probe as `F28b-load-tag-at-preview`,
+   then start a print of about ten minutes from the printer's screen.
+   Choose Print at the warning that a used tool has no filament. At the
+   filament-not-inserted screen, choose Yes, and load the spool that isn't
+   assigned from its tag. Wait at the color question for 60 s, so a bridge
+   poll lands in the load. Check whether the load takes the tag's type,
+   UUIDs and `tag` object, and what the status reads between the load and
+   the print's start. Stop the probe once the print is printing.
+3. **F24 across a filament change.** Before step 2's print starts, read
+   the tag of the spool unloaded in step 2 at the tag station
+   (`script/tag-station scan`), and note its consumed weight. During step
+   2's print, start the probe as `F24-change-filament-tag`, run Tune >
+   Change filament, and reload with that spool from its tag. Check whether
+   the type, `instance_uuid`, `material_uuid` and `tag` object are the old
+   spool's or the new one's. The source says the old one's. After the
+   print, read the new spool's tag at the tag station again, and compare
+   the change in its consumed weight with the print's usage: it shows
+   which tag the printer wrote the usage to.
 
 **When the INDX arrives.** Two F48 traces need it. `F48-indx-docked-pull`:
 with no tool picked, pull the filament of a docked tool by hand, and expect
@@ -704,9 +716,9 @@ does and how often it happens, as the old live-check ranks had it:
    between a charge and the save, which nothing outside the bridge can
    produce; it stays a known limit.
 8. **Left from the 2026-11-17 traces**: the power-panic resume above (F12,
-   then F13); F27, in no sitting yet; the tag half of sitting B's reload, which is
-   F24 across a filament change. F4 and F24's idle tag check are recorded
-   as `F4-load-tag` (2026-12-08), and the simulator reproduces its tag
+   then F13); F27, in no sitting yet; sitting E, step 3, which is F24
+   across a filament change with a tag. F4 and F24's idle tag check are
+   recorded as `F4-load-tag` (2026-12-08), and the simulator reproduces its tag
    load, the autoload, since the same day (see Disagreements). In the simulator:
    `SimPrinter.high_flow` defaults to false, though the Core One family's firmware defaults to a high-flow
    nozzle; Move E's scaling (F11) isn't modeled; the integration station
