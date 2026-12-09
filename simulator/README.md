@@ -204,8 +204,9 @@ that trace. The points that matter for the bridge, in short:
   gap. Then the load waits `heat_seconds` while the nozzle heats to the
   tag's temperature, with no Continue, and goes on as a menu load with no
   move to the purge. Both settings default to 0, which counts as a menu
-  load. The traced load turned about 12 mm, so it counted 11 mm more than a
-  menu load. The preview's tag load takes a menu load's steps.
+  load. The load traced as `F4-load-tag` turned about 12 mm, so it counted
+  11 mm more than a menu load; a slower insertion, traced as
+  `F4c-load-factory-tag`, counted 81 mm before the sensor read filament. The preview's tag load takes a menu load's steps.
 - A tag load reports the UUIDs the firmware derives from the tag's brand and
   material names: `material_uuid` from `brand`, which defaults to
   `Generic`, and `material_name`, which defaults to the load's name;

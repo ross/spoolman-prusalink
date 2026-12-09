@@ -602,7 +602,8 @@ class Settings:
     # A tag load's autoload: how far the gears turn while the user pushes the filament from
     # the side sensor to the extruder's, which depends on the user, and its wait after the
     # slow feed while it reads the tag and the nozzle heats to the tag's temperature. The
-    # traced Core One L turned about 12 mm and waited about 40 s.
+    # Core One L turned about 12 mm and waited about 40 s in `F4-load-tag`; in
+    # `F4c-load-factory-tag` it counted 81 mm past the gap before the sensor read filament.
     assist_mm: float = 0.0
     heat_seconds: float = 0.0
     # How long a sync job's `G28` takes when the printer isn't homed, as after a boot.

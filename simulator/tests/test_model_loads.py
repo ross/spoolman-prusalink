@@ -473,9 +473,10 @@ def phases(sim, p, seconds: float) -> list[tuple[str, bool, float]]:
 
 
 def test_a_tag_load_autoloads_with_no_continue():
-    """The traced tag load: the gears turn while the filament goes in, the slow feed counts
-    what they turned past the gap, then the wait for the tag's temperature, then a menu
-    load's fast feed and purge, with no Continue and no park before the purge."""
+    """The tag load traced as `F4-load-tag`: the gears turn while the filament goes in, the
+    slow feed counts what they turned past the gap, then the wait for the tag's
+    temperature, then a menu load's fast feed and purge, with no Continue and no park
+    before the purge."""
     sim, p = unloaded(
         "8.1.0",
         insert_seconds=2,
