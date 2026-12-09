@@ -588,7 +588,9 @@ class SimTool:
         (`ToolTag::for_tool_assigned`, `tool_tag_buddy.cpp:34-57`), so the tracker drops its
         count (`filament_usage_tracker.cpp:127-139`). The unload flushed that count to the tag
         first and waited for it (`unload_start_process`, `pause.cpp:1157-1175`); the
-        simulator writes all the tool counted up to the clear.
+        simulator writes all the tool counted up to the clear. That's more than the firmware
+        writes: its flush comes before the ramming, and a clear with no unload, such as the
+        idle sensor clear, flushes nothing (F4, "Not modeled").
         """
         m = self.material
         if m is not None and m.tag is not None and m.tag.since is not None:
