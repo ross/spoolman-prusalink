@@ -422,8 +422,8 @@ sitting C's `F12-no-resume-m600` and `F12-power-panic`, where the
 printer didn't resume either time (see Disagreements).
 
 Still to record. F4 and the F24 tag check (sitting A's steps 5 and 7, and
-the tag half of sitting B's reload) wait for an NFC reader: the printer has
-none, and spool 10 has no tag. F24's menu-preset half, step 6, is answered
+the tag half of sitting B's reload) are still to record. The printer's tag
+reader was fitted by 2026-12-08. F24's menu-preset half, step 6, is answered
 by F3 and F48: a preset load carried no `material_uuid`, `package_uuid` or
 `tag`. F13 waits on the F12 investigation: with no resume at a warm bed,
 a cold bed's question can't be reached.

@@ -765,7 +765,9 @@ reads it back, and refuses a tag that isn't blank unless you pass
 
 - `scan`, `import`, `attach` and `write` have run on the station, on
   2026-12-06, against a test Spoolman 0.27.1. The Prusa app on one
-  Android phone has read one test tag the station wrote. No printer has loaded one yet.
+  Android phone has read one test tag the station wrote. A printer has
+  loaded a factory tag, and no printer has loaded a tag the station wrote
+  yet.
 - On a Core One or Core One L, a tag whose material isn't a preset may stop
   at the printer's detail screen whatever temperatures it carries. That's
   read in the firmware source, and it hasn't been seen on a printer.
