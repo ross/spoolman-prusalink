@@ -596,12 +596,12 @@ anything live say.
 
 **Sitting E, tags.** About 90 minutes with the bridge's tag checks in
 [live-checks.md](live-checks.md#tag-loads), which run in the same sitting:
-two prints of about ten minutes, and three tagged spools, of which the
-steps here use two. It needs the tag reader, so it can't be recorded after
-the INDX upgrade. The steps are the printer's side of checks 10 to 12
-there, which say what the bridge should do at each, so run checks 1 to 9
-first. Start the probe as each step's trace, and stop it when the step
-ends.
+a short print for step 1, a print of about ten minutes for steps 2 and 3,
+and three tagged spools, of which the steps here use two. It needs the
+tag reader, so it can't be recorded after the INDX upgrade. The steps are
+the printer's side of checks 9 to 11 there, which say what the bridge
+should do at each, so run checks 1 to 8 first. Start the probe as each
+step's trace, and stop it when the step ends.
 
 1. **F4 after a print.** Start the probe as `F4b-load-tag-after-print`
    before a short print ends. Let the print finish. Unload from the
@@ -620,16 +620,24 @@ ends.
    poll lands in the load. Check whether the load takes the tag's type,
    UUIDs and `tag` object, and what the status reads between the load and
    the print's start. Stop the probe once the print is printing.
-3. **F24 across a filament change.** Before step 2's print starts, read
-   the tag of the spool unloaded in step 2 at the tag station
-   (`script/tag-station scan`), and note its consumed weight. During step
-   2's print, start the probe as `F24-change-filament-tag`, run Tune >
-   Change filament, and reload with that spool from its tag. Check whether
-   the type, `instance_uuid`, `material_uuid` and `tag` object are the old
-   spool's or the new one's. The source says the old one's. After the
-   print, read the new spool's tag at the tag station again, and compare
-   the change in its consumed weight with the print's usage: it shows
-   which tag the printer wrote the usage to.
+3. **F24 across a filament change.** Before step 2's print starts, put
+   the tag of the spool unloaded in step 2 on the tag station, and save
+   its image with `script/tag-station read-image --save before.bin`. From
+   the repository root, print the image's consumed weight with:
+
+   ```sh
+   PYTHONPATH=src .venv/bin/python -c 'import sys; from spoolman_prusalink.openprinttag import decode; print(decode(open(sys.argv[1], "rb").read()).aux.get("consumed_weight"))' before.bin
+   ```
+
+   `script/tag-station scan` doesn't print it for a spool that Spoolman
+   has. During step 2's print, start the probe as
+   `F24-change-filament-tag`, run Tune > Change filament, and reload with
+   that spool from its tag. Check whether the type, `instance_uuid`,
+   `material_uuid` and `tag` object are the old spool's or the new one's.
+   The source says the old one's. After the print, save and decode the new
+   spool's tag the same way, as `after.bin`, and compare the change in its
+   consumed weight with the print's usage: it shows which tag the printer
+   wrote the usage to.
 
 **When the INDX arrives.** Two F48 traces need it. `F48-indx-docked-pull`:
 with no tool picked, pull the filament of a docked tool by hand, and expect
