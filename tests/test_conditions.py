@@ -18,6 +18,7 @@ from spoolman_prusalink.conditions import (
     SensorsOff,
     SpoolUnwritable,
     StagedNotLoaded,
+    TagRefused,
     ToolNotReported,
     UnloadedMovedOut,
     UnloadUnconfirmed,
@@ -40,6 +41,8 @@ from spoolman_prusalink.events import (
     HoldEmpty,
     StagedAtPrint,
     StagedAtReboot,
+    TagArchived,
+    TagShared,
 )
 from spoolman_prusalink.models import Spool
 
@@ -136,7 +139,29 @@ KINDS = [
         f"the tag loaded has instance UUID {TAG}, but spool 7 has {OTHER} in Spoolman",
         f"the loaded tag's instance UUID is {TAG}, but this spool's is {OTHER}. If the "
         "tag is this spool's, set 'Instance UUID' to the tag's UUID or clear it. If not, "
-        "move the tag's spool into Core and tick 'Claim held usage' on it.",
+        "move the tag's spool into Core and tick 'Claim held usage' on it. If the tag's "
+        "spool isn't in Spoolman, import it, or attach the tag to it, at the tag station.",
+    ),
+    (
+        TagRefused(7, TagShared(TAG, (7, 8))),
+        None,
+        f"the tag loaded has this spool's instance UUID, {TAG}, and so does spool 8, so the "
+        "bridge doesn't take any of them as loaded. Give each spool its own 'Instance "
+        "UUID', or rewrite the tag at the tag station, then unload and load again.",
+    ),
+    (
+        TagRefused(7, TagShared(TAG, (8, 7, 9))),
+        None,
+        f"the tag loaded has this spool's instance UUID, {TAG}, and so do spools 8 and 9, "
+        "so the bridge doesn't take any of them as loaded. Give each spool its own "
+        "'Instance UUID', or rewrite the tag at the tag station, then unload and load again.",
+    ),
+    (
+        TagRefused(7, TagArchived(TAG, 7)),
+        None,
+        f"this spool is archived, but the tag loaded has its instance UUID, {TAG}. If the "
+        "spool is in use again, unarchive it, then unload and load again. If the tag was "
+        "reused, rewrite it at the tag station.",
     ),
     (
         PrinterUnwritable(7, "MINI isn't supported", level=W),

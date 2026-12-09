@@ -37,6 +37,7 @@ from spoolman_prusalink.events import (
     StagingCancelled,
     SwapAssumed,
     SwapStaged,
+    TagArchived,
 )
 
 
@@ -245,10 +246,10 @@ async def test_s1_tag_uuid_conflict_is_flagged(world: World, caplog: pytest.LogC
     assert w.requests("PUT") == []
 
 
-async def test_s1_tag_uuid_of_an_archived_spool_is_refused(
+async def test_s17_tag_of_an_archived_spool_is_refused(
     world: World, caplog: pytest.LogCaptureFixture
 ):
-    """The tag's UUID belongs to an archived spool: not adopted, logged once, not retried."""
+    """The tag's UUID belongs to an archived spool: refused and flagged, not adopted."""
     caplog.set_level(logging.INFO, logger="spoolman_prusalink")
     w = world
     b, c = w.spools["B"], w.spools["C"]
@@ -272,18 +273,22 @@ async def test_s1_tag_uuid_of_an_archived_spool_is_refused(
     records += await w.poll()
     # The unload rams 23, 21.85: 1021.85; LOADS["8.1.0"], 78.85, on top: 1100.7.
     assert w.charged(records, "B") == 1100 - 1021
-    refused = f"spool {b} can't take instance UUID {tag} from the printer: archived spool {c}"
-    assert logged_once(caplog, logging.INFO, refused)
+    refused = TagArchived(tag, c).message
+    assert logged_once(caplog, logging.WARNING, f"[{w.tool_location}] {refused}")
     assert len(archived_reads) == 1
     assert await w.spoolman.extra(b, UUID_FIELD) is None
     assert await w.spoolman.extra(c, UUID_FIELD) == tag
+    flag = await w.flag("C")
+    assert flag is not None and "this spool is archived, but the tag loaded" in flag
+    assert await w.spoolman.location(c) == w.shelf
+    assert charged(w.since(0), c) == 0
 
     # Later polls don't look again, and the tagged tool still isn't written (Q11).
     for _ in range(3):
         w.advance(2.0)
         await w.poll()
     assert len(archived_reads) == 1
-    assert logged_once(caplog, logging.INFO, refused)
+    assert logged_once(caplog, logging.WARNING, f"[{w.tool_location}] {refused}")
     assert await w.spoolman.extra(b, UUID_FIELD) is None
     assert w.requests("PUT") == []
     assert w.material() == (PETG[0], PETG[1], tag)
@@ -439,14 +444,15 @@ async def test_s5_correction_after_printing_on_the_wrong_spool(
     w = world
     a, b = w.spools["A"], w.spools["B"]
     uuid_b = "5d0c8a2e-7b1f-4e3a-9c6d-8f2b1a0e4c7d"
-    await set_extra_text(w.spoolman.client, b, UUID_FIELD, uuid_b)
     await baseline(w)
     unloaded = await unconfirmed_swap(w)
     at_unload = w.tool.extruded_at_unload
 
-    # B goes in from its tag, Spoolman is forgotten, and a print starts.
+    # B goes in from a tag no spool has yet, so the bridge can't assign it (S19). Then
+    # the tag is attached to B, Spoolman is forgotten, and a print starts.
     await w.swap_cycle(poll_every=0.3, source="tag", name=PETG[0], color=PETG[1], uuid=uuid_b)
     await w.poll()
+    await set_extra_text(w.spoolman.client, b, UUID_FIELD, uuid_b)
     await w.run_until(lambda: w.printer.job is None)
     records = await w.start_print(print_spec())
     assert len(events(records, "swap_assumed")) == 1
@@ -642,10 +648,10 @@ async def test_s3_old_spool_moved_back(world: World):
     await baseline(w)
     unloaded = await unconfirmed_swap(w)
     at_unload = w.tool.extruded_at_unload
-    records = await w.swap_cycle(
-        poll_every=0.3, source="tag", name=PLA[0], color=PLA[1], uuid=w.uuids["A"]
-    )
+    # Reloaded from the menu: a reload from A's tag would confirm the swap (D15).
+    records = await w.swap_cycle(poll_every=0.3, source="preset", name=PLA[0])
     records += await w.poll()
+    await w.run_until(lambda: w.printer.job is None)  # The bridge writes A (W11).
     # LOADS["8.1.0"], 78.85, on top of 1050.35: 1129.2.
     assert w.charged(records, "A") == 1129 - 1050
 
@@ -770,7 +776,8 @@ async def test_s4_same_spool_reloaded_then_print(world: World):
     flag = await w.flag("A")
     assert flag is not None and "unloaded with no Spoolman change" in flag
 
-    await w.swap_cycle(poll_every=0.3, source="tag", name=PLA[0], color=PLA[1], uuid=w.uuids["A"])
+    # Reloaded from the menu: a reload from A's tag would confirm the swap (S4, D15).
+    await w.swap_cycle(poll_every=0.3, source="preset", name=PLA[0])
     await w.poll()
     await w.run_until(lambda: w.printer.job is None)
     records = await w.start_print(print_spec())
@@ -1007,7 +1014,8 @@ async def test_s4_claiming_the_reloaded_spool_confirms_it(
     unloaded = await unconfirmed_swap(w)
     at_unload = w.tool.extruded_at_unload
 
-    await w.swap_cycle(poll_every=0.3, source="tag", name=PLA[0], color=PLA[1], uuid=w.uuids["A"])
+    # Reloaded from the menu: a reload from A's tag would confirm the swap (D15).
+    await w.swap_cycle(poll_every=0.3, source="preset", name=PLA[0])
     await w.poll()
     await w.run_until(lambda: w.printer.job is None)
     records = await w.start_print(print_spec())

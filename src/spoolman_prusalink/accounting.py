@@ -28,7 +28,8 @@ differ while a swap is in progress:
   start in between. A print starts at its first extrusion, not when its job appears, so
   preheat and bed leveling leave time to fix Spoolman, and a job cancelled before
   extruding changes nothing. The printer's reported filament can't close it: a runout
-  reload keeps the old name, color and UUID whatever was loaded.
+  reload keeps the old name, color and UUID whatever was loaded. The exception is a
+  fresh tag load with the spool's own UUID, which confirms it (D15).
 - A print start that closes an unconfirmed swap leaves the usage on the old spool as a
   *provisional* charge. Later usage on that spool adds to it until the next unload, which
   keeps it where it is, or a claim or a correction, which moves it.
@@ -39,6 +40,11 @@ differ while a swap is in progress:
 - A *claim* is the user saying which spool is in the tool. Everything charged since the
   later of the tool's last unload and the printer's last reboot (`since_load`) moves to
   the claimed spool, which becomes active. Claiming the active spool confirms it.
+- A *fresh tag load* is a load from a tag after an unload with no job showing, so not a
+  runout, with every poll since watched and no print started (`ToolState.fresh`). The
+  tag says which spool is in the tool (D10, D15). Its own spool's UUID confirms an
+  unconfirmed swap. Another spool's is moved into the location by the caller, then taken
+  as a claim (`ToolState.tagged`).
 
 While the tool reports no material, or no spool is active, uncharged usage is held (by
 not advancing `charged`) and goes to the active spool once both are present. The
@@ -92,10 +98,19 @@ from .events import (
     SwapStaged,
     SwapUnassigned,
     SwapUnconfirmed,
+    TagArchived,
+    TagAssigned,
+    TagClaimed,
+    TagConfirmed,
+    TagKept,
+    TagRefusal,
+    TagShared,
+    TagUnknown,
     Unload,
     UnloadedUnassigned,
 )
 from .models import ToolReading
+from .tags import TagOwner
 
 # How far a pending job's counter has to rise past where the job was first seen before the
 # print counts as started (Q4). A cancel in the preheat ends the print with the Nextruder's
@@ -188,6 +203,15 @@ class ToolState:
     # first seen at a poll with no print is the print's tail, so it's reported lost too,
     # not held for the next spool. A tool the print never counted on has no tail.
     printed_empty: bool = False
+    # A tag load shown now is a fresh one (D10): the last unload had no job showing and
+    # wasn't a runout the bridge saw, every poll since was watched with no restart or
+    # reboot, no print has started since, and the tool has shown no other material.
+    fresh: bool = False
+    # The spool a fresh tag load showed, which wasn't the active one. The caller moves it
+    # into the location, and the first poll that finds it there takes it as a claim.
+    tagged: int | None = None
+    # A fresh tag load the bridge didn't act on, flagged until the next unload or claim.
+    refused: TagRefusal | None = None
 
     def to_json(self) -> dict:
         return {
@@ -223,6 +247,11 @@ class ToolState:
             "extruded": self.extruded,
             "reboot_pending": self.reboot_pending,
             "printed_empty": self.printed_empty,
+            "fresh": self.fresh,
+            "tagged": self.tagged,
+            "refused": None
+            if self.refused is None
+            else {"kind": self.refused.kind.value, **self.refused.fields()},
         }
 
     @classmethod
@@ -238,11 +267,7 @@ class ToolState:
             evict=_evict_from_json(data["evict"]),
             swap=None
             if swap is None
-            else SwapFlag(
-                int(swap["spool_id"]),
-                int(swap["mm"]),
-                swap["started_job"],
-            ),
+            else SwapFlag(int(swap["spool_id"]), int(swap["mm"]), swap["started_job"]),
             job_id=data["job_id"],
             pending_job=data["pending_job"],
             pending_at=int(data["pending_at"]),
@@ -264,11 +289,31 @@ class ToolState:
             reboot_pending=bool(data["reboot_pending"]),
             # A database saved before this field existed still loads.
             printed_empty=bool(data.get("printed_empty", False)),
+            # A database saved before these fields existed still loads.
+            fresh=bool(data.get("fresh", False)),
+            tagged=data.get("tagged"),
+            refused=_refusal_from_json(data.get("refused")),
         )
 
 
 def _evict_from_json(data: list[int]) -> tuple[int, ...]:
     return tuple(int(i) for i in data)
+
+
+# The events a refused tag can be, by kind.
+_REFUSALS: dict[str, type[TagRefusal]] = {
+    EventKind.TAG_SHARED: TagShared,
+    EventKind.TAG_ARCHIVED: TagArchived,
+}
+
+
+def _refusal_from_json(data: dict | None) -> TagRefusal | None:
+    if data is None:
+        return None
+    values = dict(data)
+    cls = _REFUSALS[values.pop("kind")]
+    # JSON has no tuples.
+    return cls(**{k: tuple(v) if isinstance(v, list) else v for k, v in values.items()})
 
 
 # The events a notice can be, by kind.
@@ -404,6 +449,14 @@ _INVARIANTS: tuple[tuple[str, Callable[[ToolState], bool]], ...] = (
         "a tool is empty at a pending job only while a job is pending",
         lambda s: not s.pending_empty or s.pending_job is not None,
     ),
+    (
+        "a tagged spool is neither the active spool nor awaiting eviction",
+        lambda s: s.tagged is None or (s.tagged != s.active and s.tagged not in s.evict),
+    ),
+    (
+        "a fresh tag load, a tagged spool, and a refused tag don't stand together",
+        lambda s: s.fresh + (s.tagged is not None) + (s.refused is not None) <= 1,
+    ),
 )
 
 
@@ -490,6 +543,8 @@ def account(
     claim: int | None = None,
     *,
     printing: bool = False,
+    watched: bool = True,
+    tag: TagOwner | None = None,
 ) -> Result:
     """Advance one tool's accounting by one poll.
 
@@ -501,10 +556,15 @@ def account(
     `Result.claimed` tells whether it was handled. `printing` is True while a user's print
     runs, and False at a question or a filament change, during a load, and for the
     bridge's own sync job: usage counted while it's True on a tool with no material is
-    reported lost instead of held. The caller must skip the
+    reported lost instead of held. `watched` is whether the caller accounted this tool at
+    the poll before, with no poll missed between and no restart since: a blind spell
+    ends the watch over an unload (D15). `tag` is whose the tag the tool shows is, or None
+    while that isn't known: a fresh tag load then waits for it. The caller must skip the
     poll (not call this) when Spoolman is unreachable.
     """
-    return _Poll(last, boot_id, reading, location_ids, job_id, matches, claim, printing).run()
+    return _Poll(
+        last, boot_id, reading, location_ids, job_id, matches, claim, printing, watched, tag
+    ).run()
 
 
 class _Poll:
@@ -514,8 +574,9 @@ class _Poll:
     poll's value. `current` starts as a copy of it, every step writes this poll's values
     to it, and at the end it's the new state. A field that no step writes carries over.
 
-    `run()` calls the steps in order, and the order is real: an unload, then a claim or
-    a change in Spoolman's assignment, then a print start, then usage.
+    `run()` calls the steps in order, and the order is real: an unload, then a fresh tag
+    load, then a claim or a change in Spoolman's assignment, then a tag's confirmation,
+    then a print start, then usage.
     """
 
     def __init__(
@@ -528,6 +589,8 @@ class _Poll:
         matches: Callable[[int], bool],
         claim: int | None,
         printing: bool,
+        watched: bool,
+        tag: TagOwner | None,
     ) -> None:
         self.last = last
         self.current = _Draft(last)
@@ -539,27 +602,39 @@ class _Poll:
         self.matches = matches
         self.claim = claim
         self.printing = printing
+        self.tag = tag
         self.rebooted = last.boot_id is not None and boot_id != last.boot_id
+        # The bridge saw every poll since the last one, and the printer didn't reboot.
+        self.watched = watched and not self.rebooted
         self.unloaded = False  # Set by the unload step.
+        self.fresh_tag = False  # Set by the tag load step.
 
     def run(self) -> Result:
         assigned = resolve_assignment(self.last, self.location_ids)
         if isinstance(assigned, list):
             self.reboot()
+            self.unwatch()  # A skipped poll isn't watched.
             self.skip(assigned)
             return self.done()
         if self.last.boot_id is None:
             self.first_poll(assigned)
             return self.done()
         self.reboot()
+        if not self.watched:
+            self.unwatch()
         self.current.assigned = assigned
         self.current.evict = tuple(i for i in self.current.evict if i in self.location_ids)
         self.check_counter()
         self.unload()
+        self.tag_load()
+        tagged = self.current.tagged
         if self.claim is not None:
             self.take_claim(self.claim)
+        elif tagged is not None and tagged in self.location_ids:
+            self.take_tagged(tagged)
         elif not self.unloaded:
             self.assignment()
+        self.tag_confirm()
         self.print_start()
         self.charge_held()
         self.usage()
@@ -674,6 +749,12 @@ class _Poll:
         # since the reboot.
         current.since_load = {}
 
+    def unwatch(self) -> None:
+        """The bridge didn't watch every poll since the last unload, or the printer
+        rebooted: a tag load after it isn't fresh, so it can't confirm a swap or assign a
+        spool (D10, D15)."""
+        self.current.fresh = False
+
     def skip(self, ids: list[int]) -> None:
         """The location is ambiguous: charge nothing, and record only the counter."""
         self.event(Ambiguous(tuple(ids)))
@@ -743,9 +824,15 @@ class _Poll:
         current.swap = None  # A new unload supersedes any open swap.
         current.notice = None
         current.staged_notice = None
+        # And any tag shown before it.
+        current.tagged = current.refused = None
         self.unloaded = True
-        if self.in_print():
+        runout = self.in_print()
+        if runout:
             self.out.runout = current.active
+        # The next tag load is fresh only after an unload watched with no job showing,
+        # which is never a runout: M600's reload keeps the old spool's tag (F8, F9).
+        current.fresh = self.watched and not runout and self.job_id is None
 
         if current.assigned is None and current.active is not None:
             # S10: not a swap. Usage is held until a spool is assigned.
@@ -759,6 +846,73 @@ class _Poll:
         elif current.active is not None:
             current.swap = SwapFlag(current.active)
             self.event(SwapUnconfirmed(current.active))
+
+    def tag_load(self) -> None:
+        """1a. A fresh tag load says which spool is in the tool (D10).
+
+        It's acted on once, at the first poll that shows it with no job and knows whose
+        the tag is. A load that isn't from a tag, or a tag with no instance UUID, ends the
+        chance. The active spool's own tag is left to `tag_confirm()`, which needs the
+        same freshness (`fresh_tag`) but not the lookup of whose the tag is.
+        """
+        current, material, tag = self.current, self.reading.material, self.tag
+        if not current.fresh or material is None:
+            return
+        if not material.from_tag or not material.instance_uuid:
+            current.fresh = False
+            return
+        if self.job_id is not None:
+            return  # Wait with the job showing: a print starting ends the chance.
+        self.fresh_tag = True
+        if tag is None:
+            return  # Wait for whose the tag is.
+        current.fresh = False
+        owners = (*tag.spools, *tag.archived)
+        if len(owners) > 1:
+            self.refuse(TagShared(tag.uuid, owners))
+        elif tag.archived:
+            self.refuse(TagArchived(tag.uuid, tag.archived[0]))
+        elif not tag.spools:
+            # With the active spool certain, the caller adopts the UUID or flags a
+            # conflict (Q10), as for a tag that isn't fresh.
+            if not self.certain():
+                self.event(TagUnknown(tag.uuid))
+        elif tag.spools[0] == current.active and tag.spools[0] in self.location_ids:
+            # The active spool's own tag, with the spool still in the location: it stays,
+            # and a spool staged since the unload gives way (S16). The swap is then the
+            # tag's to confirm.
+            spool = tag.spools[0]
+            if current.assigned != spool:
+                staged = current.assigned
+                assert staged is not None  # Two spools are in the location.
+                self.event(TagKept(spool, staged))
+                current.assigned = spool
+                current.evict = (*current.evict, staged)
+        else:
+            # Wherever the spool is, even active in a print on another printer: the tag
+            # is definitive, and the spool goes to the tool whose reader saw it (X18).
+            # The active spool's own tag, after Spoolman moved the spool out since the
+            # unload, moves it back in (S15).
+            spool = tag.spools[0]
+            self.event(TagAssigned(spool, current.active))
+            current.tagged = spool
+            current.evict = tuple(i for i in current.evict if i != spool)
+
+    def certain(self) -> bool:
+        """Whether the active spool is certainly the one in the tool, as `tags.decide()`
+        takes it."""
+        current = self.current
+        return (
+            current.active is not None
+            and current.assigned == current.active
+            and current.swap is None
+            and current.provisional is None
+        )
+
+    def refuse(self, refusal: TagRefusal) -> None:
+        """Keep a fresh tag load the bridge won't act on, to flag until the next unload."""
+        self.event(refusal)
+        self.current.refused = refusal
 
     def take_claim(self, claim: int) -> None:
         """2. A claim: the user says which spool is in the tool.
@@ -779,6 +933,41 @@ class _Poll:
         current.swap = None
         current.provisional = None
         current.staged_notice = None
+        # The user's word settles which spool is in the tool, over a tag's.
+        current.tagged = current.refused = None
+
+    def take_tagged(self, spool: int) -> None:
+        """2a. The spool a fresh tag load showed is in the location now: it's a claim.
+
+        The tag says which spool went in at the last unload, as a claim does (D10), so the
+        usage since load moves to it, and an open swap or a staged spool's place closes.
+        """
+        current = self.current
+        replaced, deleted = current.active, current.deleted_spool
+        moved, since = self.take(spool, "tagged")
+        self.event(
+            TagClaimed(spool, replaced, None if replaced is not None else deleted, moved, since)
+        )
+        current.tagged = None
+        current.staged_notice = None
+
+    def tag_confirm(self) -> None:
+        """3a. A fresh tag load with the spool's own UUID confirms its unconfirmed swap (D15).
+
+        The swap is on the spool that's active and assigned. The load is fresh by the
+        same test as `tag_load()`: the unload that opened the swap had no job showing, so
+        it wasn't a runout, whose reload keeps the old spool's UUID, and the bridge
+        watched every poll since.
+        """
+        current, swap = self.current, self.current.swap
+        if swap is None or not self.fresh_tag:
+            return
+        if current.active != swap.spool_id or current.assigned != swap.spool_id:
+            return
+        if not self.matches(swap.spool_id):
+            return
+        self.event(TagConfirmed(swap.spool_id, swap.mm))
+        current.swap = None
 
     def assignment(self) -> None:
         """3. Spoolman's assignment changed, with no unload."""
@@ -914,6 +1103,8 @@ class _Poll:
         current.pending_job = None
         current.job_id = job_id
         current.notice = None
+        # The print takes the load as it is: a tag shown later isn't a fresh load.
+        current.fresh = False
         if (
             current.deleted_spool is not None
             and current.active is None

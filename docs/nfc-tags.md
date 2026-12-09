@@ -20,14 +20,15 @@ Draft, 2026-12-08. The device is built and its firmware runs. The
 station client has read the Prusament factory tag, and it has written a
 blank tag and read it back. Workstreams 1 to 4 are done, and the four
 commands of the command line have run on the station against a throwaway
-Spoolman. The printer has loaded the factory tag once, which meets none
-of workstream 5's criteria yet. [What has run](#what-has-run) has the
+Spoolman. The printer has loaded the factory tag and two tags the station
+wrote, and workstream 5 is part done. [What has run](#what-has-run) has the
 results, and [`esphome/README.md`](../esphome/README.md#status) has the
 device's status. The codec is written and tested against the
 specification's images, the firmware's, and Spoolman's decoder. The
 command line (workstream 4) is tested against a fake device and a real
-Spoolman. The bridge's changes
-don't exist yet. [What isn't verified](#what-isnt-verified) says where
+Spoolman. Workstream 8, the bridge assigning a spool from its tag, is
+built and tested against the simulator; its live check waits on
+workstream 5. Workstream 9 doesn't exist yet. [What isn't verified](#what-isnt-verified) says where
 each fact comes from and what wasn't tested.
 
 ## Decisions for Ross
@@ -46,12 +47,12 @@ rewrite its row as the answer and update the workstreams it changes.
 | D7 | Does the tool register the chip's UID as a Spoolman tag? | Answered, 2026-12-05: yes. A write and an attach register it when Spoolman is 0.27.0 or later, and skip the step on an older Spoolman. An import needs 0.27.1, where Spoolman's create registers it (D4). Spoolman's own scan flow then finds the spool too. The bridge's poll loop doesn't use it. | Workstreams 4 and 9. |
 | D8 | On a printer with no tag reader, how do you choose the tool a scanned spool goes to? | Open. The options are one reader per printer, a prompt in the command line, and a tag for each location. Decide it in workstream 6. | Workstream 6. |
 | D9 | Do the generic parts go upstream to the ESPHome component? | After workstream 2 works on hardware, open an issue upstream that asks whether a pull request is welcome. On hold since 2026-12-05, until the pull request for the write fix (D14) gets a response. See [Upstream](#upstream). Each step needs your approval when it comes. | Workstream 7. |
-| D10 | Does the bridge assign a spool to a tool from its tag's UUID? | Answered, 2026-12-04: yes, as workstream 8. Until it's built, assign the spool to the tool's location before you load it. | Workstream 8. |
+| D10 | Does the bridge assign a spool to a tool from its tag's UUID? | Answered, 2026-12-04: yes, as workstream 8, which is built. A fresh tag load of a spool that isn't in the tool's location moves the spool there and takes it as loaded, wherever the spool was, even active in a running print on another printer: the tag is definitive. An archived spool's tag and a UUID two spools share are flagged instead. See [Loading a tagged spool](#loading-a-tagged-spool) and rows S15 to S19, X17 and X18 in [scenarios.md](scenarios.md). | Workstream 8. |
 | D11 | The bridge writes nothing to an INDX today (BF14). Does the flow for printers with no tag reader target the INDX, or only the MK4 family? | Answered, 2026-12-04: the INDX. Workstream 6 waits on workstream 7 of [bridge-fixes.md](bridge-fixes.md), "Writes to toolchangers", for the write to the printer. | Workstream 6. |
 | D12 | The Core One L has no tag reader fitted. Does it get one? | Answered, 2026-12-04: yes, before the INDX upgrade. Fitting it is a prerequisite of workstream 5 and of workstream 8's live check, and the upgrade is the deadline for both. The reader was fitted by 2026-12-08. | Workstreams 5 and 8. |
 | D13 | What does the tool do when a spool in Spoolman lacks a field its tag needs? | Answered, 2026-12-05: it refuses to write and names the field. Spoolman leaves the vendor, the filament's name, its material, and its weight optional, and the material must also fit the printer's name rule: one to seven characters from `a-zA-Z0-9_-`. Ross confirmed that the bridge does the same in workstream 9: a tap on a spool with a missing field writes nothing, and the bridge names the field. | Workstreams 4 and 9. |
 | D14 | If the upstream `pn5180` component fails workstream 2, what replaces it? | Answered, 2026-12-05: it failed, because a write between polls never reached the tag. The fix is one call, so it's sent upstream as [randybb/esphome-components pull request 1](https://github.com/randybb/esphome-components/pull/1), and the device pins a fork that has it until upstream has the fix and builds on a released ESPHome ([The device](#the-device)). | Nothing. |
-| D15 | Does a tag with the assigned spool's UUID confirm an unconfirmed swap? | Open. Recommended: yes, in workstream 8. Today nothing the printer reports about the loaded filament confirms a swap, because a runout reload keeps the old spool's name, color, and UUID. Without this, a reload of the active spool from its new tag is flagged (S4). The decision includes the signal. The bridge's current test, that it saw the UUID appear, never passes here: the tag carries the UUID the bridge already wrote to the tool, so the reload shows the same UUID as before the unload. The confirmation needs its own signal, such as a reading with no UUID between the unload and the load. The decision also says whether a runout in a print that no poll saw, which looks the same as an idle unload, is an accepted limit. | Workstream 8. |
+| D15 | Does a tag with the assigned spool's UUID confirm an unconfirmed swap? | Answered, 2026-12-08: yes, when the swap is open on the spool that's both active and assigned, the unload that opened it had no job showing, the load is a tag load with that spool's instance UUID, and no job shows. A tag never confirms a runout swap. A blind spell between the unload and the tag load, meaning a bridge restart, a poll that couldn't read the printer or Spoolman, or a printer reboot, means no confirmation; Ross confirmed on 2026-12-08 that a printer reboot and a poll that couldn't read Spoolman both count. The signal proposed here, a reading with no UUID between the unload and the load, was dropped: the `F8-change-filament` and `F9-m600` traces show such a reading in a filament change during a print, whose reload brings the old spool's UUID back, so it can't tell a runout reload from a tag load. Whether a job showed at the unload is the test instead, and an unload with a job showing bars the confirmation. A runout, its reload and a cancel that all fall between two polls look like an idle unload, an accepted limit. Q13 in [scenarios.md](scenarios.md). | Workstream 8. |
 | D16 | Can the attach choice replace an instance UUID that a spool already has? | Answered, 2026-12-05: yes, after a confirmation that shows both UUIDs. A spool the bridge has written to a printer already has a UUID, and its factory tag can't be rewritten to match. | Workstream 4. |
 | D17 | Where is a capability container that overstates the tag's size refused? | Answered, 2026-12-05: in the station client, which refuses to write an image whose container claims more than the chip has. Every driver then gets the check, and the device stays a transport. | Workstream 2. |
 | D18 | Does a tag the station writes copy the factory tag's layout: a size byte of `0x27`, so a 312-byte image, and a URI record before the OpenPrintTag record? | Answered, 2026-12-06, after the Prusa app test: a 312-byte container, `E1 40 27 01`, no URI record, and a record payload of at most 255 bytes, so the record is in the short NDEF form. The image holds zeros after the terminator. On one Android phone, the Prusa app answered "scan failed" to the record in the long form, which a payload over 255 bytes needs, and read the same fields in the short form with and without a URI record. The likely cause is the long form, so the station writes the short form and leaves the URI record out. The specification's reference utilities write the long form. The first answer, 2026-12-05, copied the size and left the URI record out. [What has run](#what-has-run) has the app test. | Workstream 3. |
@@ -66,8 +67,8 @@ The goals:
   One L as a tag load, the printer tracks usage on it, and the bridge
   never writes over it. A spool that isn't active, assigned to the
   tool's Spoolman location and then loaded, is charged with no flag.
-  After workstream 8, the load alone is enough. For the spool that's
-  already active, that depends on D15.
+  Since workstream 8, the load alone is enough, and a reload of the
+  active spool from its tag confirms it (D15).
 - A spool with a factory tag gets into Spoolman from one scan, with the
   identity the printer reports for it.
 - For a printer with no tag reader, a scan at the station assigns the
@@ -332,57 +333,45 @@ write-protected, and the specification forbids moving a tag's regions.
 
 ### Loading a tagged spool
 
-Today the bridge takes the loaded spool from the tool's Spoolman
-location and from nowhere else. A reported tag UUID confirms or
-contradicts that spool. It doesn't choose one. So until workstream 8,
-the order matters:
+Since workstream 8, the bridge takes the loaded spool from a tag load as
+well as from the tool's Spoolman location. The README's [Loading a tagged
+spool](../README.md#loading-a-tagged-spool) is the user's description,
+and rows S4 and S15 to S19, X17 and X18 in [scenarios.md](scenarios.md)
+are the bridge's.
 
-1. Assign the spool to the tool's location in Spoolman.
-2. Unload the old filament and load the tagged spool.
+It acts on a *fresh tag load* only: the first material a tool shows
+after an unload that wasn't during a print the bridge saw, when that
+material is a tag's with an instance UUID, no job shows, no print has
+started since the unload, and the bridge accounted the tool at every
+poll since the unload, with no restart and no printer reboot. Q10's
+trust rules don't apply: they need the active spool certain and no other
+spool with the UUID, and a spool loaded from outside the location fails
+both.
 
-In that order the tag matches, the bridge charges the spool, and nothing
-is flagged (S1).
+- A tag with the assigned spool's own UUID confirms the unconfirmed
+  swap the unload opened (D15, S4).
+- A tag whose UUID one unarchived spool has, and no archived one, moves
+  that spool into the tool's location, wherever it is: no location, a
+  shelf, or another tool's location on this printer or another. At the
+  next poll the bridge takes it as loaded, as a claim: the usage since
+  the unload moves to it, and the spool that was in the location, a
+  staged one included, is moved out (S15, S16, X17). The move re-reads
+  the spool first, as an eviction does. The tag overrides a Spoolman move
+  made since the unload: the tag's spool goes back in, and a spool moved
+  in gives way (S15, S16). A spool that a running print on another
+  printer is charging moves too (X18). If that printer still has it
+  loaded, which means two tags share a UUID, it keeps charging the spool
+  until its next unload, and the spool is flagged as active in both
+  tools. If that printer's print changed filament, its unconfirmed swap
+  takes the S3 path: no active spool, the print's usage held for the next
+  spool, and the flag that the spool was unloaded, then moved out.
+- An archived spool's UUID (S17) and a UUID two or more spools have (S18)
+  are flagged until the next unload or a claim, and nothing moves.
+- A UUID no spool has is logged with a pointer to the tag station (S19).
 
-If you load a tagged spool that isn't in the tool's location, the bridge
-treats the load as an unconfirmed swap of the spool that is there, and
-flags a drift that names the tag's spool. A print that starts then
-charges provisionally, with a flag, until you move the spool in Spoolman
-(S4, S5).
-
-A reload of the spool that's already active is also flagged. That's the
-likely first use: you write a tag for the spool on the printer, then
-unload it and load it again from the tag. The unload opens an
-unconfirmed swap, and a matching tag doesn't confirm it, because
-nothing the printer reports about the loaded filament does. The next
-print start closes the swap as "assumed same spool", records a
-provisional charge, and flags the spool (S4). To confirm the spool with
-claims on, which is the default, tick **Claim held usage** on it in
-Spoolman. With claims off, move the usage in Spoolman by hand, as the
-flag says (S5).
-
-Workstream 8 removes the first step. It can't reuse Q10's trust rules:
-they require that no other spool has the tag's UUID and that the active
-spool is certain, and a spool loaded from outside the tool's location
-fails both. The assignment needs its own conditions. The proposal: a tag
-load that the bridge saw appear, that isn't a runout leftover, while a
-swap is unconfirmed or nothing is active. Then, if the tag's UUID is on
-one spool that isn't in the tool's location, the bridge moves that spool
-there.
-
-The workstream designs the rest:
-
-- What happens to the spool that was in the location.
-- How the move meets claims and evictions.
-- A UUID that's on an archived spool, or on two spools.
-- A spool that's in no location.
-- A tag with the assigned spool's own UUID (D15).
-- A tag on a tool with nothing active. The bridge doesn't look at the
-  tag then today.
-- The archived spools, which the spool list the bridge reads each poll
-  leaves out.
-- The scenario rows.
-
-It needs no station hardware, because the simulator already loads tags.
+The bridge reads the archived spools with the tag's UUID once per tag
+load, since the spool list it reads each poll leaves them out. A failed
+read is logged once and retried, and the load waits for it.
 
 ### Printers with no tag reader
 
@@ -516,8 +505,9 @@ board.
   [Spoolman issue 1315](https://github.com/Donkie/Spoolman/issues/1315)
   reports a tag, written by another application, that made a Core One
   restart with a thermistor error. A tag written by the Prusa app worked.
-  Workstream 5 compares the station's image with one from the Prusa app
-  before the tag goes on a printer.
+  Workstream 5's comparison of the station's image with one from the
+  Prusa app is still to do. Two station tags, one for a preset material and
+  one not, have loaded on the Core One L with no fault.
 - **The INDX upgrade is a deadline.** The Core One L becomes an INDX in a
   few months, and the INDX firmware has no tag reader. Workstream 5,
   workstream 8's live check, and the tag traces must finish before the
@@ -542,7 +532,7 @@ Each workstream ends with something that works without the next one.
 | 5 | Acceptance on the printer. | Workstream 4. A tag reader fitted to the Core One L (D12). | The station's image matches a Prusa app image of the same data in every field the printer reads. The printer reports the instance UUID that the codec derived for the factory tag. A tag the station wrote goes on a spool that isn't the active one. That spool is assigned to the tool's location and then loaded. It loads on the Core One L as a tag load, the printer tracks usage on it, and the bridge charges the spool with no flag. |
 | 6 | Assigning a scanned spool to a tool. | Workstream 4. D8. For an INDX, workstream 7 of bridge-fixes.md (D11). | A scan at the station moves the spool to a tool's location, and after the next load the bridge charges that spool and writes the printer. |
 | 7 | Upstream. | Workstream 2. D9. | The issue is answered, and the local component is removed or kept. |
-| 8 | The bridge assigns a spool from its tag (D10). | D15. Nothing else for the unit and integration suites. Workstream 5's reader for a live check. | Loading a tagged spool that isn't in the tool's location moves it there, with scenario rows, tests in both suites, and the README updated. |
+| 8 | The bridge assigns a spool from its tag (D10). | D15, answered 2026-12-08. Workstream 5's reader for a live check. | Loading a tagged spool that isn't in the tool's location moves it there, with scenario rows, tests in both suites, and the README updated. Done in both suites on 2026-12-08; the live check is still to run. |
 | 9 | The bridge drives the station (D1). | Workstreams 2, 3, and 4. D19, D20. | With a station configured, the bridge writes a blank tag at the station for the spool that Spoolman's fields name, with scenario rows, tests in both suites, and the README and `AGENTS.md` updated. The two libraries are packaged as D20 says. With no station configured, the bridge behaves as it does today. |
 
 Workstream 5 and workstream 8's live check must finish before the INDX
@@ -554,11 +544,11 @@ A Prusament spool with a factory tag is on hand. It's the first tag the
 device reads, the codec's real sample, and the import command's test.
 The station never writes to it.
 
-Workstream 5 also unblocks the tag traces that
-[printer-behaviors.md](printer-behaviors.md) still lacks: F4's and F24's
-tag rows. The printer's tag reader was fitted by 2026-12-08 (D12), and
-the factory spool has a tag. The traces are still to record, and they
-share workstream 5's deadline.
+[printer-behaviors.md](printer-behaviors.md) has one tag trace,
+`F4-load-tag`, recorded on 2026-12-08 with the printer's tag reader
+fitted (D12). It covers F4 and F24's idle tag check. F24 across a
+filament change with a tagged spool is still to record, and it shares
+workstream 5's deadline.
 
 ### What has run
 
@@ -569,9 +559,9 @@ them over a fake device and a fake Spoolman, and the integration suite
 runs an import, an attach, and a write over a fake device against
 Spoolman 0.27.1 (M13 to M15). Spoolman's decoder reads the written image
 as the spool. On 2026-12-06 all four commands ran on the station against a
-throwaway Spoolman 0.27.1. The results are below. Workstream 5 has had
-one run, a load from the factory tag, which meets none of its criteria
-yet. For workstreams 1 and 2, these
+throwaway Spoolman 0.27.1. The results are below. Workstream 5 ran
+on 2026-12-08: a load from the factory tag, loads from two tags the
+station wrote, and a short print. Two of its criteria are still open. For workstreams 1 and 2, these
 ran on hardware on 2026-12-05, with the fork's fix. The reads and writes went through the station client and
 `script/tag-station`:
 
@@ -624,7 +614,7 @@ station writes the last layout (D18). The image the app read is
 
 On 2026-12-08 the Core One L, with a tag reader fitted (D12), loaded the
 Prusament spool from its factory tag. This is the first run toward
-workstream 5, and it meets none of the workstream's criteria yet:
+workstream 5, and by itself it meets none of the workstream's criteria:
 
 - The spool was in Spoolman already, entered by hand, with the instance
   UUID `37bbcd29-f15a-5674-988a-d0bae73466cd`. That's the UUID `scan`
@@ -641,6 +631,126 @@ workstream 5, and it meets none of the workstream's criteria yet:
 The bridge saw the result of the load and not its sequence. Its log names
 no UUID, so the run shows that the bridge raised no UUID conflict, not what
 the printer reported. The printer's answer wasn't recorded.
+
+Later on 2026-12-08 the printer loaded a tag the station wrote, with the
+bridge polling:
+
+- `script/tag-station write 10 --overwrite`, against the deployed Spoolman
+  0.27.1, wrote spool 10 to the test tag: Printed Solid, Black, PETG, the
+  spool's own instance UUID, and a consumed weight of 591.2 g. `scan` then
+  named spool 10, and the tag's image equaled a fresh encode of the spool.
+  The Prusa app on the same Android phone read the tag.
+- The tag went on the spool. The spool was assigned to the tool's location
+  in Spoolman, and then the factory spool was unloaded and spool 10 loaded.
+  The printer took the load from the tag.
+- The bridge logged the spool as staged, then one unload and a swap from
+  the factory spool to spool 10. It held usage while the tool reported no
+  filament, then charged 119 mm and 22 mm to spool 10. It moved the
+  factory spool to no location, flagged neither spool, raised no UUID
+  conflict, and sent the printer no write.
+
+After the load, the printer's `GET /api/v1/filament` answered this for the
+tool, less its `index`. `boot_id` and `sensors_enabled` sit outside the
+tool's entry:
+
+```json
+{
+  "extruded": 483,
+  "unload_count": 2,
+  "extruded_at_unload": 342,
+  "filament_present": true,
+  "material": {
+    "name": "PETG",
+    "nozzle_temperature": 230,
+    "preheat_temperature": 170,
+    "bed_temperature": 85,
+    "color": "#181818",
+    "material_uuid": "99abc1b3-c9b6-51d5-a44f-833589b5fa55",
+    "instance_uuid": "57d6a76c-e0a2-4438-bd78-41c55917125e"
+  },
+  "tag": {
+    "full_weight": 1000.0,
+    "full_weight_is_nominal": false,
+    "remaining_weight": 408.7
+  }
+}
+```
+
+Against what the station wrote:
+
+- `instance_uuid` is the tag's, which is spool 10's in Spoolman.
+- `material_uuid` is the UUID the printer derived from the brand name,
+  Printed Solid, and the tag's `material_name`, Black, which the station
+  took from the filament's name. The codec derives the same value. The tag
+  stores no brand or material UUID. There's no `package_uuid`, and the tag
+  has no GTIN.
+- The name and the three temperatures equal the tag's. They also equal the
+  printer's PETG preset, so the answer doesn't tell the two apart. The tag's color is
+  `1b1b1b`, and the printer reports `#181818`, which is the rounding the
+  bridge's color comparison already allows for.
+- The full weight is the tag's actual full weight. The remaining weight is
+  0.1 g under the full weight less the tag's consumed weight.
+
+That meets these of workstream 5's criteria: a tag the station wrote goes
+on a spool that isn't the active one, the spool is assigned and then
+loaded, it loads on the Core One L as a tag load, and the bridge charges
+the spool with no flag.
+
+The printer then printed from spool 10, and the print was canceled after
+about five minutes of extrusion:
+
+- The tool counted 324 mm. Over the same polls the printer's
+  `remaining_weight` for the tag fell from 408.7 g to 407.8 g, in steps of
+  0.1 g.
+- The bridge charged spool 10 those 324 mm in ten charges, about 1 g, and
+  flagged nothing.
+- After the unload, `script/tag-station read-image` read the tag at the
+  station. Its consumed weight was 592.24 g, up from the 591.2 g the
+  station wrote. Three bytes of the image differed, all in that value. The
+  main region was the same, and the image decoded.
+
+So the printer writes usage back to a tag the station wrote, and it
+changes nothing else on the tag.
+
+A load counts for little on the tag. Over each of three loads from tags the station
+wrote that day the tool counted 128 mm to 201 mm, which is 0.4 g to 0.6 g, and the
+tag's remaining weight fell by about 0.1 g. The bridge charges a load's
+whole count to the spool, so Spoolman runs ahead of the tag by most of
+each load's purge. The likely cause, read in the firmware source and
+not confirmed: the printer's usage tracker takes the tool's counter as its
+base when it notices the tag's assignment, which comes after the load's
+purge is counted, and counts from there. F4 in
+[printer-behaviors.md](printer-behaviors.md) has the citations.
+
+The same day, the printer loaded a tag whose material isn't a preset:
+
+- A spool made for the test in the deployed Spoolman, with the vendor Tag
+  Test, the name Custom PETG, the material `TPETG`, 230 °C and 85 °C, and
+  1000 g, was written to a second blank tag. The filament loaded was PETG.
+- The printer stopped with "Some of the parameters on the OpenPrintTag
+  were missing or invalid", with OK as the only choice. OK opened the
+  tag's detail screen, which showed the tag's values with no field marked
+  and no field for an idler door, and a Confirm at the bottom.
+- Left alone, that screen gave way to the list of presets. The second
+  time, Confirm carried the load on to its purge.
+- The printer then reported the name `TPETG`, 230, 170 and 85, the color
+  `#ff6b10` for the tag's `ff6a13`, the tag's instance UUID, the
+  `material_uuid` that the codec derives from the brand name and the
+  tag's `material_name`, and a `tag` object with the tag's weights. No
+  preset has that name, so the temperatures came from the tag.
+- The bridge charged the load to the test spool, flagged nothing, and
+  sent the printer no write. The test spool was deleted afterward.
+
+So on the Core One L a tag whose material isn't a preset loads as a tag
+load with the tag's values, after one Confirm.
+
+The last load of the day, of spool 10 from its tag after a menu unload of
+the `TPETG` filament, is the trace `F4-load-tag`. F4 in
+[printer-behaviors.md](printer-behaviors.md) has what it shows.
+
+Of workstream 5's criteria, these are still open: the printer's answer
+for the factory tag, and the comparison with a Prusa app image of the
+same data.
 
 ## Upstream
 
@@ -699,21 +809,22 @@ at the version named:
 
 These are inferred or untested:
 
-- No tag the station wrote has been loaded on a printer. The printer has
-  loaded the factory tag, once, while the bridge wasn't polling. The Prusa
-  app on one Android phone has read one test tag the station wrote, and
-  Spoolman's decoder reads the codec's images. Workstream 5
-  is the check.
+- Two tags the station wrote have been loaded on one printer: one for a
+  preset material, twice, with one short print, and one for a material
+  that isn't a preset, once. A load on another model isn't checked. The Prusa
+  app on one Android phone has read one test tag the station wrote, in
+  several images, and Spoolman's decoder reads the codec's images.
+  Workstream 5 is the check.
 - What the printer does with a record in the long form isn't checked. The
   app answered "scan failed" to it on one phone, and the station doesn't
   write it.
-- On Core One and Core One L builds, a tag whose name isn't a preset's
-  may always stop at the tag's detail screen, whatever temperatures it
-  carries. Those builds start `requires_ht_idler_door` as missing, and no
-  tag field sets it. That's read in the firmware source at `7d9a6f1`.
-  It qualifies "or no temperature below is missing" in
-  [What a tag must carry](#what-a-tag-must-carry). Workstream 5 is the
-  check.
+- On the Core One L, a tag whose name isn't a preset's stopped at the
+  tag's detail screen with every temperature on the tag, and loaded after
+  a Confirm. That was seen once, on 2026-12-08. The cause is read in the
+  firmware source at `7d9a6f1` and not confirmed: Core One and Core One L
+  builds start `requires_ht_idler_door` as missing, and no tag field sets it. A Core
+  One isn't checked. This qualifies "or no temperature below is missing"
+  in [What a tag must carry](#what-a-tag-must-carry).
 - `Spoolman.tag_holder()` finds a UID's holder with the `tag` filter of
   Spoolman's spool and filament lists, which 0.27.0 added. The integration
   suite runs it on 0.27.1. An older Spoolman is expected to ignore a query

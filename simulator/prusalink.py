@@ -186,6 +186,21 @@ def _material(p: SimPrinter, tool: SimTool) -> dict | None:
     return out
 
 
+def _tag(p: SimPrinter, tool: SimTool) -> dict | None:
+    """The usage tracker's report for the tag assigned to the tool, once it has read the
+    tag's amounts: one decimal each, the remaining weight less what the tool has counted
+    since (`filament_renderer.cpp:93-101, 177-185` at `2ef028181`). Only a tool with a tag
+    reader has one."""
+    m = tool.material
+    if m is None or m.tag is None or m.tag.since is None or not p.model.holds_uuid(tool.index):
+        return None
+    return {
+        "full_weight": round(m.tag.full_weight, 1),
+        "full_weight_is_nominal": m.tag.full_weight_is_nominal,
+        "remaining_weight": round(m.tag.remaining(tool.extruded), 1),
+    }
+
+
 def filament(p: SimPrinter) -> dict | None:
     if p.firmware is Firmware.NO_ENDPOINT:
         return None
@@ -207,6 +222,9 @@ def filament(p: SimPrinter) -> dict | None:
         material = _material(p, tool)
         if material:
             entry["material"] = material
+        tag = _tag(p, tool) if counters else None
+        if tag:
+            entry["tag"] = tag
         tools.append(entry)
     # `sensors_enabled` is written outside `HAS_FILAMENT_TRACKER()`, so a build with no
     # counters serves it too (`filament_renderer.cpp:121-124` at `2ef028181`).

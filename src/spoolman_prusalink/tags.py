@@ -12,6 +12,10 @@ included, and the bridge can start with the wrong spool assigned. So the bridge 
 
 Everything here is pure, as `accounting.account()` is: each function takes the record
 and returns the new one. The caller keeps it, saves it, and acts on the decision.
+
+Choosing the spool from a tag (D10) needs other rules, since the tag's spool needn't be
+the active one: `owner()` says which spools have the tag's UUID, and `account()` acts on
+it only for a fresh tag load (`ToolState.fresh`).
 """
 
 from __future__ import annotations
@@ -59,6 +63,29 @@ class Decision(Enum):
     KEEP = "keep"
     # A trusted tag whose UUID differs from the spool's in Spoolman.
     CONFLICT = "conflict"
+
+
+@dataclass(frozen=True)
+class TagOwner:
+    """The spools in Spoolman that have the instance UUID a tool's tag shows (D10)."""
+
+    uuid: str  # In lowercase.
+    spools: tuple[int, ...] = ()  # The ones that aren't archived.
+    archived: tuple[int, ...] = ()
+
+
+def owner(uuid: str, spools: Iterable[Spool], archived: Iterable[Spool]) -> TagOwner:
+    """Return the spools that have `uuid`, the instance UUID of a tag a tool shows.
+
+    `spools` is Spoolman's list, which leaves out the archived spools, and `archived` the
+    archived spools that have the tag's UUID, which the caller looked up.
+    """
+    uuid = uuid.lower()
+    return TagOwner(
+        uuid,
+        tuple(s.id for s in spools if (s.instance_uuid or "").lower() == uuid),
+        tuple(s.id for s in archived if (s.instance_uuid or "").lower() == uuid),
+    )
 
 
 def without_uuid(seen: SeenTag) -> SeenTag:

@@ -39,6 +39,31 @@ PETG = Material("PETG", None, None)
 TAGGED = Material(
     "PETG", "#186bb5", "7b3d2d5e-1f7a-4d8c-9a1e-2c3b4d5e6f70", nozzle=230, preheat=170, bed=85
 )
+# The filament loaded from a tag at the start of F4-load-tag: a name that's no preset.
+TAG_TPETG = Material(
+    "TPETG",
+    "#ff6b10",
+    "518ecb66-b340-4b7d-867b-67c35e232ded",
+    nozzle=230,
+    preheat=170,
+    bed=85,
+    material_uuid="3302cfea-4f9b-5d8e-97ee-162561efaaa8",
+)
+# The load of spool 10's tag in F4-load-tag: the station wrote its vendor as the brand, its
+# filament's name as the material name, no GTIN and a full weight of 1000 g. The canceled
+# print before the trace left a consumed weight of 592.24 g on it (docs/nfc-tags.md), and the
+# trace's first `tag` reads 407.8, then 407.7. The replay doesn't compare the `tag` object.
+TAG_LOAD = dict(
+    source="tag",
+    name="PETG",
+    color="#1b1b1b",
+    uuid="57d6a76c-e0a2-4438-bd78-41c55917125e",
+    temperatures=[230, 170, 85],
+    brand="Printed Solid",
+    material_name="Black",
+    full_weight=1000.0,
+    remaining_weight=407.76,
+)
 # The bridge's job for TAGGED's spool with no temperatures in Spoolman, which writes the
 # PETG preset's, built by the bridge so a change to its job shows up here.
 SYNC_JOB = printer_sync.build_job(
@@ -67,6 +92,10 @@ SETTINGS = dict(
     continue_seconds=2.0,
     purge_park_seconds=1.0,
     color_seconds=2.0,
+    # The traced tag load's assisted insertion, which counted 11 mm once the slow feed had
+    # closed the gap, and its heat wait.
+    assist_mm=12.0,
+    heat_seconds=3.0,
     load_rate_mm_s=5.0,
     scan_seconds=0.0,
     blip_seconds=0.3,
@@ -213,10 +242,17 @@ def f3_load_preset(rec: Recorder) -> None:
 
 
 def f4_load_tag(rec: Recorder) -> None:
-    _unloaded(rec)
+    """A menu unload of a tag's filament whose name is no preset, which an earlier load left
+    auto-retracted, the filament pulled out of the sensor, then the autoload of a tag with
+    another instance UUID: the filament pushed into the side sensor with the tag on the
+    reader, the gears turning until it reaches the extruder's sensor, the slow feed, the
+    wait while the nozzle heats to the tag's temperature, then F3's fast feed, purge, color
+    question and auto-retract, with no Continue. The tag is spool 10's, which the station
+    wrote: a brand and a material name, no GTIN, and its amounts."""
+    _auto_retracted_with(rec, TAG_TPETG)
     rec.advance(LEAD)
-    m = TAGGED
-    rec.printer.load(0, source="tag", name=m.name, color=m.color, uuid=m.instance_uuid)
+    _menu_unload(rec)
+    rec.printer.load(0, **TAG_LOAD)
     rec.settled()
     rec.advance(2.0)
 
@@ -568,7 +604,7 @@ REPLAYS: dict[str, Callable[[Recorder], None]] = {
 }
 
 
-@pytest.mark.parametrize("name", REPLAYS)
+@pytest.mark.parametrize("name", list(REPLAYS))
 def test_replay(name: str):
     rec = recorder()
     REPLAYS[name](rec)

@@ -413,7 +413,130 @@ FilamentParametersInfo::FilamentParametersInfo(const RequestRef &req, const TagU
         }
     }
 }
-"""
+
+AmountsInfo::AmountsInfo(const RequestRef &req) {
+    if (!req.are_results_valid()) {
+        // Cannot reliably process data - failing to read a specific fields might yield unwanted results
+        return;
+    }
+
+    if (auto val = req.result<MainField::actual_netto_full_weight>()) {
+        full_weight_g = *val;
+        full_weight_source = ValueSource::actual;
+
+    } else if (auto val = req.result<MainField::nominal_netto_full_weight>()) {
+        full_weight_g = *val;
+        full_weight_source = ValueSource::nominal;
+    }
+
+    // Protect against division by zero on malicious data
+    if (full_weight_g.has_value() && full_weight_g.value() <= 0) {
+        full_weight_g = std::nullopt;
+        full_weight_source = ValueSource::no_value;
+    }
+
+    if (auto val = req.result<MainField::actual_full_length>()) {
+        full_length_mm = *val;
+        full_length_source = ValueSource::actual;
+
+    } else if (auto val = req.result<MainField::nominal_full_length>()) {
+        full_length_mm = *val;
+        full_length_source = ValueSource::nominal;
+    }
+
+    // Protect against division by zero on malicious data
+    if (full_length_mm.has_value() && full_length_mm.value() <= 0) {
+        full_length_mm = std::nullopt;
+        full_length_source = ValueSource::no_value;
+    }
+
+    if (full_weight_g.has_value()) {
+        const auto consumed_weight = req.result<AuxField::consumed_weight>();
+
+        remaining_weight_g = std::max<float>(*full_weight_g - consumed_weight.value_or(0), 0);
+
+        const float filament_diameter_mm = req.result<MainField::filament_diameter>().value_or(1.75f);
+        const float density_g_cm3 = req.result<MainField::density>().value_or(1.24f);
+
+        if (full_length_mm.has_value()) {
+            remaining_length_mm = *full_length_mm / *full_weight_g * *remaining_weight_g;
+
+        } else if (density_g_cm3 > 0.f && filament_diameter_mm > 0) {
+            // fallback when full_length is not available
+
+            // 10^-3 (g/cm3 to g/mm3) * 0.5^2 (diameter to radius mm) * pi
+            constexpr float k_factor = 2.5e-4f * std::numbers::pi_v<float>;
+            const float lin_density = density_g_cm3 * filament_diameter_mm * filament_diameter_mm * k_factor;
+
+            if (lin_density > 0) {
+                full_length_mm = *full_weight_g / lin_density;
+                full_length_source = ValueSource::heuristic;
+
+                remaining_length_mm = *remaining_weight_g / lin_density;
+            }
+        }
+    }
+}
+
+UUIDInfo::UUIDInfo(const RequestRef &req, const TagUID &tag_uid) {
+    if (!req.are_results_valid()) {
+        // Cannot reliably process data - failing to read a specific fields might yield unwanted results
+        return;
+    }
+
+    static constexpr auto make_uuid = [](const UUID &namespace_, std::span<const std::byte> a, std::span<const std::byte> b = {}) {
+        mbedtls_sha1_context ctx {};
+        mbedtls_sha1_init(&ctx);
+        mbedtls_sha1_starts_ret(&ctx);
+        mbedtls_sha1_update_ret(&ctx, (const uint8_t *)namespace_.bytes.data(), namespace_.bytes.size());
+        mbedtls_sha1_update_ret(&ctx, (const uint8_t *)a.data(), a.size());
+        mbedtls_sha1_update_ret(&ctx, (const uint8_t *)b.data(), b.size());
+
+        std::array<std::byte, 20> sha1;
+        mbedtls_sha1_finish_ret(&ctx, (uint8_t *)sha1.data());
+        mbedtls_sha1_free(&ctx);
+
+        return UUID::make_v5_from_sha1(sha1);
+    };
+
+    static constexpr auto str_as_bytes = [](std::string_view str) {
+        return std::as_bytes(std::span { str });
+    };
+
+    if (auto val = req.result<MainField::brand_uuid>()) {
+        brand_uuid = OptionalUUID { *val, OptionalUUID::NulloptCheck::no };
+
+    } else if (auto val = req.result<MainField::brand_name>()) {
+        brand_uuid = make_uuid("5269dfb7-1559-440a-85be-aba5f3eff2d2"_uuid, str_as_bytes(*val));
+    }
+
+    if (auto val = req.result<MainField::material_uuid>()) {
+        material_uuid = OptionalUUID { *val, OptionalUUID::NulloptCheck::no };
+
+    } else if (auto val = req.result<MainField::material_name>(); val.has_value() && brand_uuid.has_value()) {
+        material_uuid = make_uuid("616fc86d-7d99-4953-96c7-46d2836b9be9"_uuid, brand_uuid->bytes, str_as_bytes(*val));
+    }
+
+    if (auto val = req.result<MainField::package_uuid>()) {
+        package_uuid = OptionalUUID { *val, OptionalUUID::NulloptCheck::no };
+
+    } else if (auto val = req.result<MainField::gtin>(); val.has_value() && brand_uuid.has_value()) {
+        ArrayStringBuilder<24> gtin_str;
+        gtin_str.append_printf("%" PRIi64, *val);
+        package_uuid = make_uuid("6f7d485e-db8d-4979-904e-a231cd6602b2"_uuid, brand_uuid->bytes, str_as_bytes(gtin_str.string_view()));
+    }
+
+    if (auto val = req.result<MainField::instance_uuid>()) {
+        instance_uuid = OptionalUUID { *val, OptionalUUID::NulloptCheck::no };
+
+    } else {
+        // The spec hashes the UID MSB-first, TagUID is LSB-first
+        decltype(tag_uid.data) uid_msb_first;
+        std::ranges::reverse_copy(tag_uid.data, uid_msb_first.begin());
+        instance_uuid = make_uuid("31062f81-b5bd-4f86-a5f8-46367e841508"_uuid, std::as_bytes(std::span { uid_msb_first }));
+    }
+}
+"""  # noqa: E501 (verbatim firmware lines)
 
 TRACKER_HPP = """\
 #pragma once
@@ -1949,7 +2072,110 @@ void Pause::mmu_load_process([[maybe_unused]] Response response) {
 
     set(LoadState::color_correct_ask);
 }
-"""
+
+void Pause::load_start_process([[maybe_unused]] Response response) {
+    // TODO: this shouldn't be needed here
+    // actual temperature does not matter, only target
+    if (!is_target_temperature_safe() && load_type != LoadType::load_to_gears && option::has_human_interactions) {
+        set(LoadState::stop);
+        return;
+    }
+
+#if HAS_MMU2()
+    if (FSensors_instance().HasMMU()) {
+        set(LoadState::mmu_load_start);
+        return;
+    }
+#endif
+
+#if HAS_SIDE_FSENSOR() && HAS_EXTRUDER_FSENSOR()
+    if (FSensors_instance().has_filament_surely(LogicalFilamentSensor::extruder) && FSensors_instance().no_filament_surely(LogicalFilamentSensor::side)) {
+        // When filament is in extruder sensor but not in side sensor, it's not a good idea to push another one in
+
+        // Filament should be already out of gears by now, we move it just to be sure it's removable manually
+        std::ignore = do_e_move_notify_progress_coldextrude(
+            -20.f, standard_feedrates::extruder(standard_feedrates::Extruder::filament_unload, filament::get_type_to_load()), StopConditions::Accomplished);
+        sound::play(SoundType::single_beep);
+        set(LoadState::loading_obstruction);
+        return;
+    }
+#endif
+
+    switch (load_type) {
+    case LoadType::load_to_gears:
+        // if extruder sensor is not working, we cannot load filament automatically, we need the user to manually confirm the the filament is pushed in
+        if (!FSensors_instance().is_working(LogicalFilamentSensor::extruder)) {
+            set(LoadState::filament_push_ask);
+            break;
+        }
+        // If we are loading and filament is not in extruder = loading triggered by sideFS -> need asisting
+        if (FSensors_instance().no_filament_surely(LogicalFilamentSensor::extruder)) {
+            set_timed(LoadState::assist_insertion);
+        } else {
+            set(LoadState::load_to_gears);
+        }
+        break;
+
+    case LoadType::autoload:
+        // if filament is not present we want to break and not set loaded filament
+        // we have already loaded the filament in gear, now just wait for temperature to rise
+        set(LoadState::load_wait_temp);
+        handle_filament_removal(LoadState::filament_push_ask);
+        break;
+    case LoadType::load_purge:
+        set(LoadState::load_wait_temp);
+        break;
+    default:
+        if (option::has_side_fsensor && !FSensors_instance().is_extruder_fs_independent()) {
+            if (FSensors_instance().has_filament_surely(LogicalFilamentSensor::extruder)) {
+                set(LoadState::move_to_purge);
+            } else {
+                set_timed(LoadState::await_filament);
+            }
+        } else {
+            set(LoadState::filament_push_ask);
+        }
+        break;
+    }
+}
+
+void Pause::assist_insertion_process([[maybe_unused]] Response response) {
+    const bool unstoppable { is_unstoppable() };
+    setPhase(unstoppable ? PhasesLoadUnload::Inserting_unstoppable : PhasesLoadUnload::Inserting_stoppable);
+
+    // Filament is in Extruder autoload assistance is done.
+    if (FSensors_instance().has_filament_surely(LogicalFilamentSensor::extruder)) {
+        set(LoadState::load_to_gears);
+        return;
+    }
+
+    // Load timeout before giving up
+    if (ticks_diff(ticks_ms(), start_time_ms) > 120 * 1000) {
+        /*
+         * Unstoppable processes should not be stopped. Neither by user, nor printer on itself without any serious failure.
+         * The branch used here ensures the printer remains in an infinite loop, waiting in an alert state until the filament is properly loaded—an expected behavior for the printer.
+         * In all other cases, exiting the process does not harm the print. Instead, the user is notified that the filament change was not fully completed, and the printer resumes idling.
+         */
+        set(unstoppable ? LoadState::load_start : LoadState::stop);
+        return;
+    }
+
+    // if filament is removed from side FS, stop too.
+    if (FSensors_instance().no_filament_surely(LogicalFilamentSensor::side)) {
+        set(LoadState::unload_finish_or_change);
+        return;
+    }
+
+#if ENABLED(PREVENT_COLD_EXTRUSION)
+    mapi::ColdExtrudeGuard cold_extrude_guard;
+#endif
+    // Enqueue an E move, but only if there are no more than 4 moves scheduled.
+    // This ensures that there is always 0.4mm of movement enqueued in advance,
+    // Guaranteeing a maximum movement difference of 0.1mm
+    mapi::extruder_schedule_turning(
+        standard_feedrates::extruder(standard_feedrates::Extruder::filament_slow_load, filament::get_type_to_load()), 0.1f);
+}
+"""  # noqa: E501 (verbatim firmware lines)
 
 PRINTER_MODEL_CPP = """\
 constexpr PrinterGCodeCompatibilityReport gcode_compatibility_report_constexpr(const PrinterModelInfo &fw_printer, const PrinterModelInfo &gcode_printer) {
@@ -6737,6 +6963,262 @@ MARLIN_SERVER_VENTS = """\
 #endif
 """  # noqa: E501 (verbatim firmware lines)
 
+M1700_1_PARSE_CPP = """\
+void PrusaGcodeSuite::M1701() {
+    constexpr auto fast_load_length = FILAMENT_CHANGE_FAST_LOAD_LENGTH;
+    constexpr auto z_min_pos = Z_AXIS_LOAD_POS;
+
+    // FIXME:
+    // It's a bit unclear if the target_extruder here shall be virtual or physical.
+    //
+    // * It is triggered by a filament sensor on a physical head (that is, in case
+    //   of MMU printer, there's single filament sensor, but 5 slots), which would
+    //   suggest physical.
+    // * We do _not_ set the T parameter on trigger, and trigger it only in case we
+    //   have the specific head selected (on XL), ignoring for others.
+    // * We use the parameter for things like filament properties, which filament
+    //   to load, etc, which suggest virtual.
+    // * We take a physical tool to load into by independently using
+    //   PhysicalToolIndex::currently_selected, which seems completely wrong in
+    //   principle.
+    const std::optional<VirtualToolIndex> virtual_tool = stdext::get_optional<VirtualToolIndex>(GcodeSuite::get_target_virtual_from_command());
+    if (!virtual_tool.has_value()) {
+        return;
+    }
+
+#if HAS_ANFC()
+    buddy::openprinttag::ToolTag::UIDHashOptional tool_tag_hash;
+    const auto ephemeral_tag = buddy::openprinttag::ToolTag::for_tool_ephemeral(*virtual_tool);
+    if (ephemeral_tag.has_value() && parser.seenval('G') && parser.value_ushort() == ephemeral_tag->uid_hash()) {
+        static_assert(sizeof(buddy::openprinttag::ToolTag::UIDHash) == 2, "value_ushort");
+        tool_tag_hash = ephemeral_tag->uid_hash();
+    }
+#endif
+
+    filament::set_type_to_load(FilamentType::none);
+
+    InProgress progress;
+    ScopeGuard autoload_clr = [&] {
+        FSensors_instance().ClrAutoloadSent();
+    };
+
+    if constexpr (option::has_bowden) {
+        config_store().set_filament_type(*virtual_tool, FilamentType::none);
+        M701_load(M701LoadArgs {
+            .fast_load_length = fast_load_length,
+            .z_min_pos = z_min_pos,
+            .op_preheat = RetAndCool_t::Return,
+            .virtual_tool = *virtual_tool,
+#if HAS_ANFC()
+            .openprinttag_uid_hash = tool_tag_hash,
+#endif
+        });
+        return;
+    }
+
+#if HAS_INDX()
+    // Park the tool back to its dock after autoload (covers all early-return paths)
+    ScopeGuard park_after_autoload = [&] {
+        tool_change(NoTool {}, tool_return_t::dock_backoff);
+    };
+#endif
+
+    pause::Settings settings;
+    settings.SetExtruder(*virtual_tool);
+    settings.SetFastLoadLength(fast_load_length);
+    settings.SetRetractLength(0.f);
+    float e_pos_to_restore = current_position.e;
+    mapi::ParkingPosition pos = mapi::get_parking_position(mapi::ParkPosition::load);
+    pos.z = mapi::ParkingPosition::AtLeast { .above_print = Z_NOZZLE_PARK_RISE, .absolute = z_min_pos };
+    settings.SetParkPoint(pos);
+
+    auto active_tool = stdext::get_optional<PhysicalToolIndex>(PhysicalToolIndex::currently_selected());
+    if (!active_tool.has_value()) {
+        bsod("Autoload to notool");
+    }
+
+    const uint16_t orig_temp = Temperature::degTargetHotend(*active_tool);
+
+    ScopeGuard fail_guard = [&] {
+        thermalManager.setTargetHotend(orig_temp, *active_tool);
+        PreheatStatus::SetResult(PreheatStatus::Result::DoneNoFilament);
+    };
+
+    auto unload_filament = [&](Pause::LoadType unload_type) {
+        Pause::Instance().perform(unload_type, settings);
+    };
+
+    if (orig_temp < EXTRUDE_MINTEMP) {
+        thermalManager.setTargetHotend(EXTRUDE_MINTEMP, *active_tool);
+    }
+
+    const auto no_filament_in_extruder = [&]() {
+        return FSensors_instance().no_filament_surely(LogicalFilamentSensor::extruder)
+            || (!FSensors_instance().sensor(LogicalFilamentSensor::extruder) && FSensors_instance().no_filament_surely(LogicalFilamentSensor::side));
+    };
+
+    // catch filament in gear and then ask for temp
+    if (!Pause::Instance().perform(Pause::LoadType::load_to_gears, settings) && !no_filament_in_extruder()) {
+        // Unload when user said stop and filament was already loaded
+        unload_filament(Pause::LoadType::unload_from_gears);
+        return;
+    }
+    // check if filament is in gears before continuing to preheat
+    if (no_filament_in_extruder()) {
+        return;
+    }
+
+    if constexpr (option::has_human_interactions) {
+        const FilamentSelectionArgs data {
+            .mode = PreheatMode::autoload,
+            .tool = *virtual_tool,
+            .ret_cool = RetAndCool_t::Return,
+#if HAS_ANFC()
+            .openprinttag_uid_hash = tool_tag_hash,
+#endif
+        };
+        auto preheat_ret = preheat(data, PreheatBehavior::for_filament_load());
+
+        if (preheat_ret.first) {
+            // canceled
+            unload_filament(Pause::LoadType::unload_from_gears);
+            return;
+        }
+
+        const FilamentType filament = preheat_ret.second;
+        filament::set_type_to_load(filament);
+
+        mapi::ParkingPosition park_position = { .z = mapi::ParkingPosition::AtLeast { .above_print = Z_NOZZLE_PARK_RISE, .absolute = z_min_pos } };
+        // Returning to previous position is unwanted outside of printing (M1701 should be used only outside of printing)
+        settings.SetParkPoint(park_position);
+
+        if (!Pause::Instance().perform(Pause::LoadType::autoload, settings)) {
+            // This is a bit problematic, since we dont know how far the autoload has gotten (if only waiting for preheat or already loading to nozzle) -> therefore we have to always do the full unload even if it was stoped during wait_temp (where only unload from gears would suffice)
+            // This could possibly be solved if we move preheating and the whole autoload process into pause (so that is wouldn't be seperated to two operations (load_to_gears and autoload)) and then we could tell apart when the autoload was stopped
+            unload_filament(Pause::LoadType::unload);
+            return;
+        }
+    }
+    sync_e_position_to(e_pos_to_restore);
+    destination.e = e_pos_to_restore;
+
+    // at this point autoload is considered successful so fail guard is not to be triggered and we report DoneHasFilament as status
+    fail_guard.disarm();
+    PreheatStatus::SetResult(PreheatStatus::Result::DoneHasFilament);
+}
+"""  # noqa: E501 (verbatim firmware lines)
+
+FILAMENT_USAGE_TRACKER_CPP = """\
+std::optional<FilamentUsageTracker::FilamentReport> FilamentUsageTracker::filament_report(VirtualToolIndex tool) const {
+    std::lock_guard _lg(mutex_);
+
+    const auto &tool_data = tool_data_[tool];
+    if (std::isnan(tool_data.base_remaining_filament_g)) {
+        // All fields should be/not be NAN at the same time, it's okay to check just one
+        return std::nullopt;
+    }
+
+    return FilamentReport {
+        .remaining_weight_g = std::max<float>(0, tool_data.base_remaining_filament_g - uncommited_consumption_mm_nolock(tool) * tool_data.g_per_mm),
+        .full_weight_g = tool_data.full_weight_g,
+        .g_per_mm = tool_data.g_per_mm,
+        .full_weight_is_nominal = tool_data.full_weight_is_nominal,
+    };
+}
+
+void FilamentUsageTracker::step() {
+#ifndef UNITTESTS
+    debug_assert(marlin_server::is_marlin_server_thread());
+#endif
+
+    std::lock_guard _lg(mutex_);
+
+    if (!step_limiter_ms_.check(freertos::millis())) {
+        return;
+    }
+
+    if (flush_timer_ms_.check(freertos::millis())) {
+        flush_nolock({
+            .tools = AllTools {},
+            .warn_on_failure = false,
+        });
+    }
+
+    if (async_job_.is_active()) {
+        // Always let the async job finish its job first
+        return;
+    }
+
+    // Cycle tools each step, unless we've issued an async job
+    const ScopeGuard next_tool_guard = [&] {
+        if (async_job_.state() == AsyncJobBase::State::idle) {
+            current_tool_ = VirtualToolIndex::from_raw((current_tool_.to_raw() + 1) % VirtualToolIndex::count);
+        }
+    };
+
+    if (async_job_.state() == AsyncJobBase::State::finished) {
+        // Call the async job finish callback
+        if (auto f = async_job_.result()) {
+            f({
+                .tracker = *this,
+                .tool_data = tool_data_[current_tool_],
+                .tool = current_tool_,
+            });
+        }
+
+        // Return to idle state so that the callback is not called multiple times
+        async_job_.discard();
+
+        // Trigger the next_tool_guard.
+        // We don't want to get infinitely stuck on a single tool if an IO operation fails.
+        return;
+    }
+
+    auto &tool_data = tool_data_[current_tool_];
+
+    const ToolTag::UIDHash new_assigned_tag = ToolTag::for_tool_assigned(current_tool_).transform(&ToolTag::uid_hash).value_or(ToolTag::no_tag_hash);
+    if (tool_data.assigned_tag != new_assigned_tag) {
+        tool_data = ToolData {
+            .base_extruded_distance_mm = filament_tracker().get_extruded_distance(current_tool_),
+            .assigned_tag = new_assigned_tag,
+            .init_pending = true,
+            .unrecoverable_error = (new_assigned_tag == ToolTag::no_tag_hash),
+        };
+    }
+
+    if (tool_data.assigned_tag == ToolTag::no_tag_hash || tool_data.unrecoverable_error) {
+        return;
+    }
+
+    const ToolTag tool_tag { current_tool_, tool_data.assigned_tag };
+
+    if (ToolTag::for_tool_ephemeral(current_tool_) != tool_tag) {
+        // Tag is not present, no point in trying to read/write anything
+        return retry_finish_cb_impl(tool_data);
+    }
+
+    if (tool_data.init_pending) {
+        // We need to first some data from the tag to be able to track
+        async_job_.issue([tag = tool_tag](AsyncJobExecutionControl &ctrl, AsyncJobFinishCallback &result) {
+            result = tool_init_async(ctrl, tag);
+        });
+
+    } else if (tool_data.write_pending) {
+        debug_assert(!std::isnan(tool_data.g_per_mm));
+        const auto &args = write_consumption_args_.emplace(WriteConsumptionArgs {
+            .tag = tool_tag,
+            .extruded_distance_delta_mm = uncommited_consumption_mm_nolock(current_tool_),
+            .g_per_mm = tool_data.g_per_mm,
+        });
+
+        async_job_.issue([&args](AsyncJobExecutionControl &ctrl, AsyncJobFinishCallback &result) {
+            result = write_consumption_async(ctrl, args);
+        });
+    }
+}
+"""  # noqa: E501 (verbatim firmware lines)
+
+
 FILES = {
     read.MODELS_FILE: MODELS_HPP,
     read.GCODE_INFO_FILE: GCODE_INFO_HPP,
@@ -6827,6 +7309,10 @@ FILES = {
     "src/module/utils/uuid/include/uuid/uuid_constexpr.hpp": UUID_CONSTEXPR_HPP,
     "src/module/utils/uuid/include/uuid/uuid.hpp": UUID_HPP,
     "src/persistent_stores/store_instances/config_store/store_definition.cpp": STORE_DEFINITION_CPP,
+    "src/marlin_stubs/pause/M1700_1_parse.cpp": M1700_1_PARSE_CPP,
+    "src/feature/openprinttag/filament_usage_tracker/filament_usage_tracker.cpp": (
+        FILAMENT_USAGE_TRACKER_CPP
+    ),
 }
 
 

@@ -77,6 +77,20 @@ class EventKind(StrEnum):
     # every poll of the print, so it isn't a warning.
     LOST_EMPTY = "lost_empty"
     COUNTER_ANOMALY = "counter_anomaly", Report.WARNING
+    # A fresh tag load with the active spool's UUID confirmed an unconfirmed swap (D15).
+    TAG_CONFIRMED = "tag_confirmed"
+    # A fresh tag load showed a spool that isn't the tool's: the bridge takes it (D10).
+    TAG_ASSIGNED = "tag_assigned"
+    # A fresh tag load of the active spool, still in the location, over a spool staged
+    # since the unload, which gives way.
+    TAG_KEPT = "tag_kept"
+    # The spool a fresh tag load showed is in the location, and taken as a claim.
+    TAG_CLAIMED = "tag_claimed"
+    # A fresh tag load whose UUID no spool in Spoolman has.
+    TAG_UNKNOWN = "tag_unknown"
+    # Fresh tag loads the bridge won't act on. Each is kept on the tool and flagged.
+    TAG_SHARED = "tag_shared", Report.WARNING
+    TAG_ARCHIVED = "tag_archived", Report.WARNING
 
 
 # Usage moved from other spools by a claim or a correction: (spool, mm) pairs.
@@ -280,13 +294,33 @@ class Claimed(Event, kind=EventKind.CLAIMED):
 
     @property
     def message(self) -> str:
-        if self.replaced is not None:
-            replaced = f"in place of spool {self.replaced}"
-        elif self.deleted_spool is not None:
-            replaced = f"in place of deleted spool {self.deleted_spool}"
-        else:
-            replaced = "with no spool active"
-        return f"spool {self.spool} claimed {replaced}: moved {_moved(self.moved, self.since)}"
+        return f"spool {self.spool} claimed {_claimed(self)}"
+
+
+def _claimed(ev: Claimed | TagClaimed) -> str:
+    """Say what a claim, the user's or a tag's, replaced and moved."""
+    if ev.replaced is not None:
+        replaced = f"in place of spool {ev.replaced}"
+    elif ev.deleted_spool is not None:
+        replaced = f"in place of deleted spool {ev.deleted_spool}"
+    else:
+        replaced = "with no spool active"
+    return f"{replaced}: moved {_moved(ev.moved, ev.since)}"
+
+
+@dataclass(frozen=True)
+class TagClaimed(Event, kind=EventKind.TAG_CLAIMED):
+    """The spool a fresh tag load showed is in the location now, and taken as a claim."""
+
+    spool: int
+    replaced: int | None
+    deleted_spool: int | None
+    moved: Moved
+    since: str
+
+    @property
+    def message(self) -> str:
+        return f"spool {self.spool} loaded from its tag {_claimed(self)}"
 
 
 @dataclass(frozen=True)
@@ -485,3 +519,93 @@ class CounterAnomaly(Event, kind=EventKind.COUNTER_ANOMALY):
             f"extruded_at_unload={self.at_unload}, charged={self.charged}, "
             f"extruded={self.extruded}"
         )
+
+
+@dataclass(frozen=True)
+class TagConfirmed(Event, kind=EventKind.TAG_CONFIRMED):
+    spool: int
+    mm: int  # Usage since the unload, which stays on the spool.
+
+    @property
+    def message(self) -> str:
+        return (
+            f"the tag loaded is spool {self.spool}'s: the unload was a reload of the same "
+            f"spool, so the {self.mm} mm charged to it since the unload stays there"
+        )
+
+
+@dataclass(frozen=True)
+class TagAssigned(Event, kind=EventKind.TAG_ASSIGNED):
+    spool: int
+    active: int | None  # The spool that was active, if any.
+
+    @property
+    def message(self) -> str:
+        if self.active == self.spool:
+            # The active spool, moved out of the location in Spoolman since the unload.
+            return (
+                f"the tag loaded is spool {self.spool}'s, which was moved out of this "
+                "location since the unload: moving it back in and taking it as the spool "
+                "loaded"
+            )
+        instead = "" if self.active is None else f" in place of spool {self.active}"
+        return (
+            f"the tag loaded is spool {self.spool}'s: moving it into this location and "
+            f"taking it as the spool loaded{instead}"
+        )
+
+
+@dataclass(frozen=True)
+class TagKept(Event, kind=EventKind.TAG_KEPT):
+    spool: int  # The active spool, whose tag was loaded.
+    staged: int  # The spool moved into the location since the unload, which gives way.
+
+    @property
+    def message(self) -> str:
+        return (
+            f"the tag loaded is spool {self.spool}'s, which is still in this location: "
+            f"keeping it as the spool loaded, and moving spool {self.staged} out"
+        )
+
+
+@dataclass(frozen=True)
+class TagUnknown(Event, kind=EventKind.TAG_UNKNOWN):
+    uuid: str
+
+    @property
+    def message(self) -> str:
+        return (
+            f"the tag loaded has instance UUID {self.uuid}, which no spool in Spoolman has; "
+            "import its spool, or attach the tag to its spool, at the tag station"
+        )
+
+
+@dataclass(frozen=True)
+class TagShared(Event, kind=EventKind.TAG_SHARED):
+    uuid: str
+    spools: tuple[int, ...]  # Every spool with the UUID, archived ones included.
+
+    @property
+    def message(self) -> str:
+        ids = " and ".join(str(i) for i in self.spools)
+        return (
+            f"the tag loaded has instance UUID {self.uuid}, which spools {ids} have; "
+            "not taking any of them as loaded"
+        )
+
+
+@dataclass(frozen=True)
+class TagArchived(Event, kind=EventKind.TAG_ARCHIVED):
+    uuid: str
+    spool: int  # The archived spool with the UUID.
+
+    @property
+    def message(self) -> str:
+        return (
+            f"the tag loaded has instance UUID {self.uuid}, which archived spool "
+            f"{self.spool} has; not unarchiving, moving or charging it"
+        )
+
+
+# A fresh tag load the bridge won't act on, kept on the tool until the next unload.
+TagRefusal = TagShared | TagArchived

@@ -52,10 +52,12 @@ def test_load_refusals():
         p.load(0, source="spool", name="PLA")
     with pytest.raises(Invalid, match="filament name"):
         p.load(0, source="preset", name="TOOLONGNAME")
-    with pytest.raises(Invalid, match="UUID or temperatures"):
+    with pytest.raises(Invalid, match="no UUID, temperatures or tag fields"):
         p.load(0, source="preset", name="PLA", uuid=TAG)
-    with pytest.raises(Invalid, match="UUID or temperatures"):
+    with pytest.raises(Invalid, match="no UUID, temperatures or tag fields"):
         p.load(0, source="preset", name="PLA", temperatures=[215, 170, 60])
+    with pytest.raises(Invalid, match="no UUID, temperatures or tag fields"):
+        p.load(0, source="preset", name="PLA", gtin=8594173675001)
     with pytest.raises(Invalid, match="has no tag reader"):
         p.load(0, source="tag", name="PLA")
     assert p.state is State.IDLE and tool0(p).process is None

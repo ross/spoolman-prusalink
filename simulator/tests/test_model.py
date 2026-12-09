@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import replace
 
 import pytest
 
-from simulator import gcode, prusalink, sync
+from simulator import gcode, model, prusalink, sync
 from simulator.model import (
     Busy,
     Invalid,
@@ -22,6 +23,8 @@ from simulator.model import (
 )
 from simulator.preview import Severity
 from simulator.tests.util import PLA, loaded, make, run, sliced
+from simulator.tool import TagAmounts
+from spoolman_prusalink import openprinttag
 from spoolman_prusalink.printer_sync import PRINTER_MODELS, build_job, default_preamble
 
 PETG = Material("PETG", "#186bb5")
@@ -187,7 +190,7 @@ def test_tag_load_sets_uuid_on_uuids_model_only():
     p.load(0, source="tag", name="PETG", color="#186BB5", uuid=uuid.upper())
     sim.tick(40)
     tag = shown(p)
-    assert tag.pop("material_uuid") and tag.pop("package_uuid")
+    assert tag.pop("material_uuid")
     assert tag == {"name": "PETG", "color": "#186bb5", "instance_uuid": uuid}
 
     # The bridge's write starts the type afresh: only its own instance UUID is left.
@@ -197,6 +200,248 @@ def test_tag_load_sets_uuid_on_uuids_model_only():
     sim, mk4 = make("1.4.1", [SimTool(0)])
     with pytest.raises(Invalid):
         mk4.load(0, source="tag", name="PETG", uuid=uuid)
+
+
+def test_a_tag_load_derives_its_uuids_as_the_firmware_does():
+    """From the brand and material names, as `UUIDInfo` does; a package UUID only with a
+    GTIN. The values are the specification's worked example and the printer's own answer
+    for spool 10's tag (F4)."""
+    sim, p = make()
+    p.unload(0)
+    sim.tick(3)
+    p.load(
+        0,
+        source="tag",
+        name="PLA",
+        brand="Prusament",
+        material_name="PLA Prusa Galaxy Black",
+        gtin=8594173675001,
+    )
+    sim.tick(60)
+    m = tool0(p).material
+    assert m.material_uuid == "1aaca54a-431f-5601-adf5-85dd018f487f"
+    assert m.package_uuid == "6e0aece2-1daf-5f2a-ba20-697968ec7d14"
+
+    p.unload(0)
+    sim.tick(3)
+    p.load(0, source="tag", name="PETG", brand="Printed Solid", material_name="Black")
+    sim.tick(60)
+    assert tool0(p).material.material_uuid == "99abc1b3-c9b6-51d5-a44f-833589b5fa55"
+    assert tool0(p).material.package_uuid is None
+
+
+def test_a_tag_s_material_name_defaults_to_the_loads_name():
+    sim, p = make()
+    p.unload(0)
+    sim.tick(3)
+    p.load(0, source="tag", name="PETG")
+    sim.tick(60)
+    default = tool0(p).material.material_uuid
+    p.unload(0)
+    sim.tick(3)
+    p.load(0, source="tag", name="PETG", brand="Generic", material_name="PETG")
+    sim.tick(60)
+    assert tool0(p).material.material_uuid == default
+
+
+@pytest.mark.parametrize(
+    ("fields", "match"),
+    [
+        (dict(brand=""), "brand must be a name"),
+        (dict(material_name=""), "material_name must be a name"),
+        (dict(gtin=-1), "gtin must be"),
+        (dict(gtin=True), "gtin must be"),
+        (dict(full_weight=1000.0), "need both"),
+        (dict(remaining_weight=10.0), "need both"),
+        (dict(density=1.27), "go with its weights"),
+        (dict(full_weight_is_nominal=True), "go with its weights"),
+        (dict(full_weight=0, remaining_weight=10.0), "full_weight must be"),
+        (dict(full_weight=1000.0, remaining_weight=-1), "remaining_weight must be"),
+        (dict(full_weight=1000.0, remaining_weight=True), "remaining_weight must be"),
+        (dict(full_weight=1000.0, remaining_weight=1, density=0), "density must be"),
+        (dict(full_weight=1000.0, remaining_weight=1, full_weight_is_nominal=1), "true or false"),
+    ],
+)
+def test_a_tag_load_checks_the_tags_fields(fields, match):
+    sim, p = make("8.1.0", [SimTool(0)])
+    with pytest.raises(Invalid, match=match):
+        p.load(0, source="tag", name="PETG", **fields)
+    assert tool0(p).process is None
+
+
+def test_a_tag_with_weights_reports_them_from_after_the_purge():
+    """The usage tracker reads the tag's amounts once the type is written and the purge is
+    planned; the remaining weight then drops by what the tool counts, at the density's
+    grams per millimeter."""
+    sim, p = make("8.1.0", [SimTool(0)])
+    p.load(
+        0,
+        source="tag",
+        name="PETG",
+        full_weight=1000.0,
+        remaining_weight=408.8,
+        density=1.27,
+        full_weight_is_nominal=True,
+    )
+
+    def tag():
+        return prusalink.filament(p)["tools"][0].get("tag")
+
+    while tool0(p).material is None:
+        sim.tick(0.1)
+    assert tag() is None  # the type is written before the purge
+    while tool0(p).process.phase == "PURGE":
+        sim.tick(0.1)
+    read = tool0(p).extruded
+    expected = {"full_weight": 1000.0, "full_weight_is_nominal": True, "remaining_weight": 408.8}
+    assert tag() == expected
+    grams_per_mm = 1.27 * 1.75**2 * math.pi / 4 / 1000
+    assert tool0(p).material.tag.grams_per_mm == pytest.approx(grams_per_mm)
+    sim.tick(60)
+    p.extrude(0, 1000)
+    used = int(tool0(p).extruded) - int(read)
+    assert used == 986  # the extrusion past the auto-retract's gap, at the feed ratio
+    # 1.27 g/cm3 reads 405.8 here, where the default 1.24 would read 405.9.
+    assert tag()["remaining_weight"] == round(408.8 - used * grams_per_mm, 1) == 405.8
+
+    # The bridge's write starts the type afresh, which drops the tag's link.
+    sync.apply(p, gcode.parse('M865 X R N"PETG" L0'))
+    assert tag() is None
+
+
+def test_a_tag_s_amounts_report_none_below_zero_and_none_without_a_reader():
+    sim, p = make("8.1.0", [SimTool(0)])
+    p.load(0, source="tag", name="PETG", full_weight=1000.0, remaining_weight=0.01)
+    sim.tick(60)
+    assert tool0(p).material.tag.remaining(tool0(p).extruded) == 0.0  # the auto-retract's 22 mm
+    assert prusalink.filament(p)["tools"][0]["tag"]["remaining_weight"] == 0.0
+    sim, xl = make("3.1.0", [SimTool(0), loaded(1)])
+    xl.tools[1].store(replace(tool0(p).material))  # a tag's type on a tool with no reader
+    assert "tag" not in prusalink.filament(xl)["tools"][1]
+
+
+def test_a_tag_load_while_off_reports_its_amounts_and_a_snapshot_keeps_them():
+    sim, p = make("8.1.0", [SimTool(0)])
+    p.set_power("off")
+    p.load(0, source="tag", name="PETG", full_weight=1000.0, remaining_weight=500.0)
+    p.set_power("on")
+    sim.tick(5)
+    assert prusalink.filament(p)["tools"][0]["tag"]["remaining_weight"] == 500.0
+    data = json.loads(json.dumps(sim.snapshot()))
+    other = Simulation()
+    other.restore(data)
+    assert other.printers["p"].tools[0].material == tool0(p).material
+
+
+def test_a_tags_count_starts_at_the_trackers_base():
+    """A counter below the base counts nothing (`uncommited_consumption_mm_nolock`)."""
+    amounts = TagAmounts(1000.0, 500.0, since=95.0)
+    assert amounts.remaining(0.0) == amounts.remaining(95.9) == 500.0
+    assert amounts.remaining(96.0) == pytest.approx(500.0 - amounts.grams_per_mm)
+
+
+def tag_of(p, tool: int = 0):
+    return prusalink.filament(p)["tools"][tool].get("tag")
+
+
+def test_a_boot_reads_a_tag_again_from_the_restarted_counter():
+    """The tracker's count is in RAM: a boot loses what it counted and hadn't written, and
+    the tracker takes the restarted counter as its base. The tag never reports more than
+    it holds."""
+    sim, p = make("8.1.0", [SimTool(0)])
+    p.load(0, source="tag", name="PETG", full_weight=1000.0, remaining_weight=500.0)
+    sim.advance(100)
+    assert tool0(p).material.tag.since > 0
+    assert tag_of(p)["remaining_weight"] == 499.9  # the auto-retract, unwritten
+    p.set_power("off")
+    p.set_power("on")
+    sim.tick(1)
+    assert tool0(p).extruded == 0 and tool0(p).material.tag.since == 0
+    assert tag_of(p)["remaining_weight"] == 500.0
+    p.retract(0, 10)
+    p.extrude(0, 10)  # the retract counts nothing, and refilling it counts nothing
+    assert tag_of(p)["remaining_weight"] == 500.0
+
+
+def test_a_hand_load_while_off_reads_the_tag_from_the_counter_at_boot():
+    sim, p = make("8.1.0", [loaded(0)])
+    p.extrude(0, 300)
+    assert tool0(p).extruded > 0
+    p.unload(0)
+    sim.advance(60)
+    p.pull(0)
+    p.set_power("off")
+    p.load(0, source="tag", name="PETG", full_weight=1000.0, remaining_weight=500.0)
+    assert tool0(p).material.tag.since is None
+    p.set_power("on")
+    sim.tick(1)
+    assert tool0(p).material.tag.since == 0
+    assert tag_of(p)["remaining_weight"] == 500.0
+
+
+def test_a_tags_runout_reload_reads_the_tag_again_after_the_purge():
+    """The runout's unload writes what the tracker counted back to the tag and clears the
+    type, so the tracker lets the tag go and `tag` leaves the tool. The reload restores the
+    type with the tag, and the tracker reads it again after the purge: the reload's feeds
+    and purge don't count against it."""
+    sim, p = make("8.1.0", [SimTool(0)])
+    t = tool0(p)
+    p.load(0, source="tag", name="PETG", full_weight=1000.0, remaining_weight=500.0)
+    sim.advance(100)
+    read = t.material.tag.since
+    p.start_print(PrintSpec([Segment(0, 1000)], preheat_s=0))
+    sim.advance(30)
+    p.runout(0)
+    while t.material is not None:
+        assert tag_of(p) is not None
+        sim.tick(0.1)
+    assert tag_of(p) is None
+    written = 500.0 - (t.extruded_at_unload - int(read)) * t.kept_type.tag.grams_per_mm
+    assert t.kept_type.tag.since is None
+    assert t.kept_type.tag.remaining_weight == pytest.approx(written)
+    assert written < 499.5
+    p.load(0)
+    phases = []
+    while tag_of(p) is None:
+        phases.append(t.process.phase)
+        sim.tick(0.1)
+    assert "PURGE" in phases and t.material.tag.since == t.extruded
+    assert t.extruded - t.extruded_at_unload > 50  # the reload's feeds and purge
+    assert tag_of(p)["remaining_weight"] == round(written, 1)
+
+
+def test_a_preset_load_and_an_unload_report_no_tag():
+    sim, p = make("8.1.0")
+    assert "tag" not in prusalink.filament(p)["tools"][0]
+    p.unload(0)
+    sim.advance(60)
+    assert "tag" not in prusalink.filament(p)["tools"][0]
+    p.pull(0)
+    p.load(0, source="preset", name="PETG")
+    sim.advance(100)
+    assert tool0(p).material.name == "PETG"
+    assert "tag" not in prusalink.filament(p)["tools"][0]
+
+
+@pytest.mark.parametrize(
+    ("brand", "material_name", "gtin"),
+    [
+        ("Tag Test", "Custom PETG", None),
+        ("Generic", "PETG", 8594185640012),
+        ("Printed Solid", "Black", 0),
+        ("Fïlament Ünïcode", "Matte Black", 123),
+    ],
+)
+def test_a_tags_uuids_match_the_bridges(brand, material_name, gtin):
+    brand_uuid = openprinttag.derive_brand_uuid(brand)
+    material, package = model._tag_uuids(brand, material_name, gtin)
+    assert material == str(openprinttag.derive_material_uuid(brand_uuid, material_name))
+    if gtin is None:
+        assert package is None
+    else:
+        assert package == str(openprinttag.derive_package_uuid(brand_uuid, gtin))
+    if (brand, material_name) == ("Tag Test", "Custom PETG"):
+        assert material == "3302cfea-4f9b-5d8e-97ee-162561efaaa8"
 
 
 def test_load_checks_parameters():

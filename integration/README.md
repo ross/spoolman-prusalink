@@ -150,7 +150,6 @@ end Status.
 | S1 | `test_swaps.py::test_s1_spoolman_first_swap` | Spoolman updated before the unload: the swap commits there, the load is the new spool's. |
 | S1 | `test_swaps.py::test_s1_tag_uuid_conflict_is_flagged` | The new spool has a different UUID in Spoolman: flagged, neither overwritten (#66). |
 | S1 | `test_swaps.py::test_s1_tag_uuid_is_adopted` | The new spool has no UUID: it takes the tag's, and nothing is written (#66). |
-| S1 | `test_swaps.py::test_s1_tag_uuid_of_an_archived_spool_is_refused` | The tag's UUID belongs to an archived spool: not adopted, logged once, not retried. |
 | S1 | `test_swaps.py::test_s1_tag_with_other_values_is_left_alone` | Spoolman first, and the tag differs in name, color and temperatures: not written (Q11). |
 | S1 | `test_swaps.py::test_s1_untrusted_tag_is_left_alone` | A tag the bridge didn't see load isn't adopted, written or minted over (#66, Q11). |
 | S2 | `test_swaps.py::test_s2_filament_first_swap` | Filament swapped first: the charge is held, then moves once Spoolman is updated. |
@@ -160,6 +159,8 @@ end Status.
 | S3 | `test_swaps.py::test_s3_unload_while_the_location_is_empty` | Unload while the swap's location is empty: closed on the old spool, held usage lost. |
 | S4 | `test_swaps.py::test_s4_claiming_the_reloaded_spool_confirms_it` | S4's provisional charge, then the reloaded spool claimed: confirmed, nothing moves. |
 | S4 | `test_swaps.py::test_s4_same_spool_reloaded_then_print` | Same spool unloaded and reloaded, then a print: provisional charge, kept at the unload. |
+| S4 | `test_tag_loads.py::test_s4_reload_from_the_spools_own_tag_confirms_the_swap` | Same spool reloaded from its tag: the swap is confirmed, and no print is provisional. |
+| S4 | `test_tag_loads.py::test_s4_tag_after_a_restart_confirms_nothing` | A restart between the unload and the tag load is a blind spell: no confirmation. |
 | S5 | `test_configs.py::test_s5_claim_is_ignored_with_claims_off` | claim_field off: a ticked box moves nothing and the flag says to move usage by hand. |
 | S5 | `test_swaps.py::test_s5_claim_after_printing_on_the_wrong_spool` | Print charged provisionally to the old spool: claiming the loaded one moves it there. |
 | S5 | `test_swaps.py::test_s5_correction_after_printing_on_the_wrong_spool` | Print charged provisionally to the old spool: moving in the tagged one moves it (#107). |
@@ -178,11 +179,17 @@ end Status.
 | S12 | `test_swaps.py::test_s12_spoolman_corrected_to_the_loaded_uuid` | Spoolman changed to the spool whose UUID the printer reports: switched at once. |
 | S13 | `test_swaps.py::test_s13_staged_spool_claimed` | Staged spool, no unload: a claim moves the usage since the reboot and makes it active. |
 | S14 | `test_swaps.py::test_s14_several_swaps_between_polls` | Two swaps between polls: two unloads seen, the middle spool is charged nothing. |
+| S15 | `test_tag_loads.py::test_s15_tagged_spool_from_the_shelf_moves_in` | A tag load of a spool on the shelf: the bridge moves it in and takes it as loaded. |
+| S16 | `test_tag_loads.py::test_s16_tag_takes_the_staged_spools_place` | B staged and committed at the unload, then C loaded from its tag: C wins, B leaves. |
+| S17 | `test_swaps.py::test_s17_tag_of_an_archived_spool_is_refused` | The tag's UUID belongs to an archived spool: refused and flagged, not adopted. |
+| S18 | `test_tag_loads.py::test_s18_tag_two_spools_share_is_refused` | B and C both have the tag's UUID: both are flagged, neither moves, until an unload. |
+| S19 | `test_tag_loads.py::test_s19_unknown_tag_points_to_the_tag_station` | A tag no spool has: charged as S2, and the log says to import or attach it. |
 | P1 | `test_prints.py::test_p1_normal_print` | Normal print: each poll charges the active spool the counter's change since the last. |
 | P2 | `test_prints.py::test_p2_runout_reload_keeps_the_old_tag` | A runout reload shows the old spool's tag: the new spool doesn't take its UUID (#66). |
 | P2 | `test_prints.py::test_p2_runout_with_spoolman_updated_during_pause` | Runout mid-print, Spoolman fixed during the pause: the rest goes to the new spool. |
 | P3 | `test_prints.py::test_p3_runout_with_spoolman_updated_after_the_print` | Runout, Spoolman fixed after the print: the swap stays open, then moves the rest. |
 | P4 | `test_prints.py::test_p4_runout_reloaded_with_no_spoolman_change` | Runout reloaded, Spoolman never changed: assumed at the next print, kept at the unload. |
+| P4 | `test_tag_loads.py::test_p4_runout_reload_from_a_tag_confirms_nothing` | A runout reload keeps A's tag, with A's own UUID: it never confirms the swap. |
 | P5 | `test_prints.py::test_p5_planned_color_changes_are_unloads` | Two `M600` color changes: each an unload, one confirmed in Spoolman, one left open. |
 | P6 | `test_prints.py::test_p6_jam_is_an_unconfirmed_swap_and_its_purge_is_charged` | Jam with an unload: an unconfirmed swap, and the reload's longer purge is charged. |
 | P7 | `test_prints.py::test_p7_cancel_partway_charges_what_was_extruded` | Print cancelled partway: what was extruded is charged, and nothing else happens. |
@@ -289,6 +296,8 @@ end Status.
 | X11 | `test_printers.py::test_x11_charge_rejected_with_404` | A 404 on a charge is held for the record's printer and tool, not the other printer's. |
 | X14 | `test_printers.py::test_x14_printer_renamed` | A printer renamed: its old state kept but inert, with a warning; the new name baselines. |
 | X16 | `test_printers.py::test_x16_runout_flag_clears_when_active_elsewhere` | A runout flag set on A clears when the spool becomes active in B after another spool. |
+| X17 | `test_printers.py::test_x17_tag_takes_its_spool_from_another_printer` | Unload at A, load A's tag at B: the bridge moves A to LB, and B takes it as loaded. |
+| X18 | `test_printers.py::test_x18_tag_takes_its_spool_from_a_running_print_elsewhere` | E's tag loaded at A while B prints on E: E moves to LA and is active in both. |
 | T1 | `test_configs.py::test_t1_tool_changes_charge_each_tool_on_an_xl` | Tool change on a five-tool XL: each spool its tool's moves, and Spoolman their weight. |
 | T1 | `test_tools.py::test_t1_tool_changes_charge_each_tool` | Tool change: each tool's spool gets its own moves; the pickup purge goes to the new tool. |
 | T2 | `test_tools.py::test_t2_tool_change_is_not_an_unload` | A tool change isn't an unload: no swap opens on either tool, and nothing is flagged. |
