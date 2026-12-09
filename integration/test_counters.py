@@ -128,15 +128,15 @@ async def test_c1_usage_held_over_a_reboot_joins_the_provisional_charge(
     a = w.spools["A"]
     await baseline(w)
 
-    # S4: A unloaded and reloaded with no Spoolman change, then a print charges it
-    # provisionally.
+    # S4: A unloaded and reloaded from the menu with no Spoolman change, then a print
+    # charges it provisionally. A reload from A's tag would confirm the swap (D15).
     w.printer.extrude(0, 30)
     await w.unload()
     records = await w.poll()
     assert len(events(records, "swap_unconfirmed")) == 1
     unloaded = w.mark()
     at_unload = w.tool.extruded_at_unload
-    await w.swap_cycle(poll_every=0.3, source="tag", name=PLA[0], color=PLA[1], uuid=w.uuids["A"])
+    await w.swap_cycle(poll_every=0.3, source="preset", name=PLA[0])
     await w.poll()
     await w.run_until(lambda: w.printer.job is None)
     records = await w.start_print(print_spec())

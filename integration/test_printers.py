@@ -1,4 +1,4 @@
-"""Two printers against one Spoolman: docs/scenarios.md rows X1 to X16.
+"""Two printers against one Spoolman: docs/scenarios.md rows X1 to X18.
 
 Printer "it" plays the rows' printer A: location `<prefix>` (the rows' `LA`), spool A
 loaded. Printer "b" plays printer B: location `<prefix> LB`, spool E loaded. Both are
@@ -17,6 +17,8 @@ from integration.conftest import (
     ASA,
     CLAIM_FIELD,
     PLA,
+    PrintSpec,
+    Segment,
     World,
     baseline,
     charged,
@@ -129,11 +131,13 @@ async def test_x2_filament_first_across_printers(world: World):
     a, c, e = w.spools["A"], w.spools["C"], w.spools["E"]
     await baseline(w)
 
-    # S2 on both: it unloads A; b unloads E and loads A, with no Spoolman change.
+    # S2 on both: it unloads A; b unloads E and loads A from the menu, with no Spoolman
+    # change. A load from A's tag would move A to LB (X17).
     it.extrude(30)  # 30 * 0.95 = 28.5
     await it.unload()
     b.extrude(20)  # 20 * 0.95 = 19
-    await load_a_at_b(w)
+    await b.unload()
+    await b.swap_cycle(source="preset", name=PLA[0])
     records = await w.poll()
     assert kinds(records) == [
         (IT, "unload"),
@@ -167,7 +171,8 @@ async def test_x2_filament_first_across_printers(world: World):
     assert it.state.active is None and it.state.swap is not None
     moved_out = f"{it.location}: filament was unloaded, then this spool was moved out"
     assert moved_out in (await w.flag("A") or "")
-    await settle(w)
+    await settle(w)  # b writes A over the menu load, and A takes what the write counts.
+    await w.poll()
 
     # it loads ASA and prints a little: held, until C is moved into LA.
     await it.swap_cycle(source="preset", name=ASA[0])
@@ -557,6 +562,56 @@ async def test_x8_failing_eviction_ends_while_the_printer_is_off(
     assert logged_once(caplog, logging.INFO, out)
     assert not logged(caplog, logging.INFO, f"spool {a} no longer needs moving out")
     assert logged_once(caplog, logging.WARNING, cant)
+
+
+async def test_x17_tag_takes_its_spool_from_another_printer(
+    world: World, caplog: pytest.LogCaptureFixture
+):
+    """Unload at A, load A's tag at B: the bridge moves A to LB, and B takes it as loaded."""
+    caplog.set_level(logging.INFO, logger="spoolman_prusalink")
+    w = world
+    it, b = w.at(IT), w.at(B)
+    a, e = w.spools["A"], w.spools["E"]
+    await baseline(w)
+
+    it.extrude(30)
+    await it.unload()
+    b.extrude(20)
+    await load_a_at_b(w)
+    await w.poll()
+    mark = w.mark()
+    await w.poll()
+    assert await w.spoolman.location(a) == b.location
+    assert logged_once(caplog, logging.INFO, f"moved spool {a} here from {it.location!r}")
+    assert [(e["spool"], e["replaced"]) for e in events(w.since(mark), "tag_claimed")] == [(a, e)]
+    assert b.state.active == a and b.state.swap is None
+    assert await w.spoolman.location(e) is None  # Evicted.
+    assert await w.flag("E") is None
+    # S3 on it: A left LA during its open swap, which stays open, and A carries that flag.
+    assert it.state.active is None and it.state.swap is not None
+    flag = await w.flag("A")
+    assert f"{it.location}: filament was unloaded, then this spool was moved out" in (flag or "")
+
+
+async def test_x18_tag_of_a_spool_printing_elsewhere_is_refused(world: World):
+    """B prints on E, and E's tag is loaded at A: not moved, flagged with both locations."""
+    w = world
+    it, b = w.at(IT), w.at(B)
+    e = w.spools["E"]
+    await baseline(w)
+    await b.start_print(PrintSpec([Segment(0, 4000)], duration_s=60, preheat_s=0.5))
+
+    it.extrude(30)
+    await it.unload()
+    await it.swap_cycle(source="tag", name=PLA[0], color=PLA[1], uuid=w.uuids["E"])
+    records = await w.poll()
+    assert b.printer.job is not None
+    assert [(r["printer"], r["where"]) for r in events(records, "tag_in_use")] == [(IT, b.location)]
+    assert await w.spoolman.location(e) == b.location
+    flag = await w.flag("E") or ""
+    assert f"{it.location}: the tag loaded has this spool's instance UUID" in flag
+    assert f"a print in {b.location} is charging this spool" in flag
+    assert b.state.active == e
 
 
 async def test_x9_spoolman_unreachable(world: World, caplog: pytest.LogCaptureFixture):
