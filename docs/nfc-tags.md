@@ -546,9 +546,11 @@ A Prusament spool with a factory tag is on hand. It's the first tag the
 device reads, the codec's real sample, and the import command's test.
 The station never writes to it.
 
-[printer-behaviors.md](printer-behaviors.md) has one tag trace,
+[printer-behaviors.md](printer-behaviors.md) has two tag traces.
 `F4-load-tag`, recorded on 2026-12-08 with the printer's tag reader
-fitted (D12). It covers F4 and F24's idle tag check. F24 across a
+fitted (D12), covers F4 and F24's idle tag check. `F4c-load-factory-tag`,
+recorded on 2026-12-09, is a factory tag's load with a slow insertion
+(F49). F24 across a
 filament change with a tagged spool is still to record, and it shares
 workstream 5's deadline.
 

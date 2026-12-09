@@ -223,8 +223,9 @@ assignment from the shelf; only the suites cover that.
 
 After check 11, delete T in Spoolman if check 4 made one, and move B to
 its shelf in Spoolman. If B has check 11's runout flag, correct B's weight
-in Spoolman, which clears it (M5a). The spool check 11 didn't reload, C or,
-when check 11 reloads with C, A, is on its shelf already.
+in Spoolman, which clears it (M5a). When check 11 reloads with A, C is on
+its shelf already. When it reloads with C, A is in no location, where the
+bridge moved it in check 10: move A back to its shelf in Spoolman.
 
 For each check, record what the rules below list, and set the check's Status
 cell in this table to the date and the spool IDs. Scenario rows don't take
@@ -324,8 +325,8 @@ sensor read filament at 12:52:47, the printer first reported B's tag at
 Afterward Spoolman had spool 23 in Core One L+ with no flag, and nothing
 had moved. The bridge charged B the load's 239 mm, the trace's count. It
 held usage until filament was reported, that is, until the printer
-reported the load's `material`, which covered the insertion's 122 mm and
-the heat wait; 81 of those mm were counted with the sensor reading none
+reported the load's `material`, which covered the insertion's 122 mm, the
+heat wait, and the fast feed's 19 mm; 81 of the insertion's mm were counted with the sensor reading none
 (F49, BF31).
 
 **Check 2.** A isn't in it. C was archived in Spoolman, and B was unloaded.
@@ -398,8 +399,8 @@ from its tag. One poll saw the unload and the move together, which is note
 13:29:02 WARNING [Core One L+] no longer: holding usage: no spool assigned
 ```
 
-The one charge is the whole load: read afterward, the printer's counter
-showed `extruded` 1243 and `extruded_at_unload` 1113, 130 mm since the
+The one charge is the whole load: read from `/api/v1/filament` after the check, the printer's
+counter showed `extruded` 1243 and `extruded_at_unload` 1113, 130 mm since the
 unload, so the load, its auto-retract included, ended before the
 `tag_claimed` poll, and no later charge came.
 
