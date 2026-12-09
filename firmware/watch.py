@@ -1479,6 +1479,15 @@ WATCHED = (
         "ba9a1811d9dc9375",
         UPSTREAM_7D8BF685,
     ),
+    Watched(
+        "the tracker's base",
+        "src/feature/openprinttag/filament_usage_tracker/filament_usage_tracker.cpp",
+        "function",
+        "FilamentUsageTracker::step",
+        "SimTool.clear_type in simulator/tool.py and _read_tag and boot in simulator/model.py",
+        "fec1d321e53fff8b",
+        UPSTREAM_7D8BF685,
+    ),
 )
 
 

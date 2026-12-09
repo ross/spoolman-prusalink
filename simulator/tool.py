@@ -262,9 +262,16 @@ class TagAmounts:
     filament_usage_tracker/filament_usage_tracker.cpp:53-68, 125-152, 237-264`). Without a
     full length on the tag, the grams per millimeter come from its density, 1.24 g/cm3 when
     it has none, and a 1.75 mm diameter (`AmountsInfo`, `data_utils.cpp:50-74`); a tag's
-    full length isn't modeled. The cycle the tracker notices on is a matter of timing; the
-    simulator takes it after the purge, which the printer's readings fit (F4). `since` is
-    the counter then, None until the load's TAG step, and nothing is reported until then.
+    full length isn't modeled. The tracker takes its base, the counter, when it notices the
+    tool's tag (`filament_usage_tracker.cpp:127-135`), and reads the amounts after. The
+    cycle it notices on is a matter of timing; the simulator takes it after the purge,
+    which the printer's readings fit (F4). `since` is that counter, None until the
+    tracker notices the tag, and nothing is reported until then. A counter below the base
+    counts nothing (`uncommited_consumption_mm_nolock`, `:48-51`).
+
+    The tracker's state is in RAM and its base goes with the tag's assignment, so a boot or
+    an unload drops `since`, and the next notice takes it again. `remaining_weight` is the
+    tag's: what the tracker read, less what it has written back since.
     """
 
     full_weight: float
@@ -280,8 +287,18 @@ class TagAmounts:
     def remaining(self, extruded: float) -> float:
         """The remaining weight the firmware reports once the tool has counted `extruded`."""
         assert self.since is not None, "only amounts the tracker has read count down"
-        used = int(extruded) - int(self.since)
+        used = max(0, int(extruded) - int(self.since))
         return max(0.0, self.remaining_weight - used * self.grams_per_mm)
+
+    def written(self, extruded: float) -> TagAmounts:
+        """The tag once the tracker has written what it counted up to `extruded` and let it
+        go: the tag's remaining weight is what the tracker reported, and nothing counts
+        until the tracker notices the tag again."""
+        return replace(self, remaining_weight=self.remaining(extruded), since=None)
+
+    def forgotten(self) -> TagAmounts:
+        """The tag once the tracker has lost its count unwritten, as at a boot."""
+        return replace(self, since=None)
 
 
 @dataclass
@@ -567,8 +584,15 @@ class SimTool:
         """The firmware writes "none": the type goes, and a runout reload can restore it.
 
         Writing "none" also forgets the auto-retracted distance (`set_filament_type` in
-        `store_definition.cpp`).
+        `store_definition.cpp`). A tag's tracking ends: the tool has no tag assigned
+        (`ToolTag::for_tool_assigned`, `tool_tag_buddy.cpp:34-57`), so the tracker drops its
+        count (`filament_usage_tracker.cpp:127-139`). The unload flushed that count to the tag
+        first and waited for it (`unload_start_process`, `pause.cpp:1157-1175`); the
+        simulator writes all the tool counted up to the clear.
         """
+        m = self.material
+        if m is not None and m.tag is not None and m.tag.since is not None:
+            m.tag = m.tag.written(self.extruded)
         self.kept_type, self.material = self.material, None
         self.path.auto_retracted = None
 

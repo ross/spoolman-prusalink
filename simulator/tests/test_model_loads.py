@@ -521,3 +521,19 @@ def test_the_previews_tag_load_takes_a_menu_loads_steps():
     p.tap_through()  # the preview's load
     p.load(0, source="tag", name="PETG")
     assert [s.phase for s in p.tools[0].process.steps[:3]] == ["INSERT", "ASK", "SLOW"]
+
+
+def test_a_runout_reload_from_a_tag_takes_a_menu_loads_steps():
+    """A tag on the reader starts an autoload only outside a change (`check_autoload`); the
+    reload a runout waits for runs the change's own load, a tag's type or not."""
+    sim, p = make("8.1.0", [loaded(0, PLA)], assist_mm=12)
+    p.start_print(PrintSpec([Segment(0, 1000)], preheat_s=0))
+    sim.advance(10)
+    p.runout(0)
+    while p.tools[0].material is not None:
+        sim.tick(0.1)
+    assert p.job.wait_tool == 0
+    p.load(0, source="tag", name="PETG")
+    names = [s.phase for s in p.tools[0].process.steps]
+    assert "ASSIST" not in names and "HEAT" not in names
+    assert names[:4] == ["SLOW", "FAST", "PARK", "TYPE"]

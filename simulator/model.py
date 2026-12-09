@@ -1246,9 +1246,9 @@ class SimPrinter:
                 )
 
     def _read_tag(self, tool: SimTool) -> None:
-        """The usage tracker's first read of the stored type's tag: its amounts count down
-        from the counter now, and PrusaLink reports them from here (`TagAmounts`). A type
-        whose amounts were read before, as a runout reload restores, keeps its count."""
+        """The usage tracker notices the stored type's tag and reads it: its amounts count
+        down from the counter now, and PrusaLink reports them from here (`TagAmounts`). A
+        type the tracker already tracks keeps its count."""
         m = tool.material
         if m is not None and m.tag is not None and m.tag.since is None:
             m.tag = replace(m.tag, since=tool.extruded)
@@ -1729,8 +1729,7 @@ class SimPrinter:
     def _hand_load(self, t: SimTool, material: Material | None) -> None:
         # Filament goes in even when there's no type to restore.
         t.store(t.kept() if material is None else material)
-        t.path.loaded, t.path.gap = True, 0.0
-        self._read_tag(t)  # the tracker reads it once the printer is on
+        t.path.loaded, t.path.gap = True, 0.0  # the tracker reads a tag's amounts at boot
         self._log("load", f"T{t.index} loaded by hand while off: {describe(t.material)}")
 
     def unload(self, tool: int) -> None:
@@ -2543,6 +2542,10 @@ class SimPrinter:
     def boot(self) -> None:
         """Start the firmware: counters restart, types and the job counter survive.
 
+        The usage tracker's state is in RAM, so what it counted on a tag and hadn't written
+        is lost. It notices each stored tag again on its first cycles, takes the restarted
+        counter as its base and reads the tag (`filament_usage_tracker.cpp:127-152`).
+
         The idle sensor clear runs at boot, a power-panic boot too: the print it resumes
         isn't running yet, so the printer isn't printing (`print_utils_loop` in
         `src/common/print_utils.cpp`).
@@ -2550,6 +2553,9 @@ class SimPrinter:
         self.boot_id = new_boot_id()
         for t in self.tools.values():
             t.extruded, t.unload_count, t.extruded_at_unload = 0.0, 0, 0
+            if t.material is not None and t.material.tag is not None:
+                t.material.tag = t.material.tag.forgotten()
+                self._read_tag(t)
             # A load cut short leaves its filament in. On an MMU the slot switch says where
             # the filament is: a load cut before it leaves the extruder as the unload before
             # it left it, since where the unit's own feed stopped isn't modeled.

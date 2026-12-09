@@ -213,7 +213,9 @@ that trace. The points that matter for the bridge, in short:
   `remaining_weight`, the tool also reports a `tag` object once the purge
   has run, and the remaining weight drops by what the tool counts at the
   tag's `density`, 1.24 g/cm³ by default. The bridge's write drops it with
-  the UUIDs.
+  the UUIDs. An unload writes the count to the tag and drops `tag` until a
+  runout reload has purged; a boot loses what wasn't written and counts
+  from the restarted counter.
 - An auto-retract runs the model's `auto_retract` ramming sequence and stores
   how far it left the filament retracted: 55 mm on a Nextruder, 8 mm on INDX.
   It runs at the end of an idle load, after the INDX cleaner purge, and at a

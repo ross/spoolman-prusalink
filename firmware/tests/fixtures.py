@@ -7125,6 +7125,97 @@ std::optional<FilamentUsageTracker::FilamentReport> FilamentUsageTracker::filame
         .full_weight_is_nominal = tool_data.full_weight_is_nominal,
     };
 }
+
+void FilamentUsageTracker::step() {
+#ifndef UNITTESTS
+    debug_assert(marlin_server::is_marlin_server_thread());
+#endif
+
+    std::lock_guard _lg(mutex_);
+
+    if (!step_limiter_ms_.check(freertos::millis())) {
+        return;
+    }
+
+    if (flush_timer_ms_.check(freertos::millis())) {
+        flush_nolock({
+            .tools = AllTools {},
+            .warn_on_failure = false,
+        });
+    }
+
+    if (async_job_.is_active()) {
+        // Always let the async job finish its job first
+        return;
+    }
+
+    // Cycle tools each step, unless we've issued an async job
+    const ScopeGuard next_tool_guard = [&] {
+        if (async_job_.state() == AsyncJobBase::State::idle) {
+            current_tool_ = VirtualToolIndex::from_raw((current_tool_.to_raw() + 1) % VirtualToolIndex::count);
+        }
+    };
+
+    if (async_job_.state() == AsyncJobBase::State::finished) {
+        // Call the async job finish callback
+        if (auto f = async_job_.result()) {
+            f({
+                .tracker = *this,
+                .tool_data = tool_data_[current_tool_],
+                .tool = current_tool_,
+            });
+        }
+
+        // Return to idle state so that the callback is not called multiple times
+        async_job_.discard();
+
+        // Trigger the next_tool_guard.
+        // We don't want to get infinitely stuck on a single tool if an IO operation fails.
+        return;
+    }
+
+    auto &tool_data = tool_data_[current_tool_];
+
+    const ToolTag::UIDHash new_assigned_tag = ToolTag::for_tool_assigned(current_tool_).transform(&ToolTag::uid_hash).value_or(ToolTag::no_tag_hash);
+    if (tool_data.assigned_tag != new_assigned_tag) {
+        tool_data = ToolData {
+            .base_extruded_distance_mm = filament_tracker().get_extruded_distance(current_tool_),
+            .assigned_tag = new_assigned_tag,
+            .init_pending = true,
+            .unrecoverable_error = (new_assigned_tag == ToolTag::no_tag_hash),
+        };
+    }
+
+    if (tool_data.assigned_tag == ToolTag::no_tag_hash || tool_data.unrecoverable_error) {
+        return;
+    }
+
+    const ToolTag tool_tag { current_tool_, tool_data.assigned_tag };
+
+    if (ToolTag::for_tool_ephemeral(current_tool_) != tool_tag) {
+        // Tag is not present, no point in trying to read/write anything
+        return retry_finish_cb_impl(tool_data);
+    }
+
+    if (tool_data.init_pending) {
+        // We need to first some data from the tag to be able to track
+        async_job_.issue([tag = tool_tag](AsyncJobExecutionControl &ctrl, AsyncJobFinishCallback &result) {
+            result = tool_init_async(ctrl, tag);
+        });
+
+    } else if (tool_data.write_pending) {
+        debug_assert(!std::isnan(tool_data.g_per_mm));
+        const auto &args = write_consumption_args_.emplace(WriteConsumptionArgs {
+            .tag = tool_tag,
+            .extruded_distance_delta_mm = uncommited_consumption_mm_nolock(current_tool_),
+            .g_per_mm = tool_data.g_per_mm,
+        });
+
+        async_job_.issue([&args](AsyncJobExecutionControl &ctrl, AsyncJobFinishCallback &result) {
+            result = write_consumption_async(ctrl, args);
+        });
+    }
+}
 """  # noqa: E501 (verbatim firmware lines)
 
 

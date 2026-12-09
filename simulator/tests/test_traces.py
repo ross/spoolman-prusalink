@@ -50,8 +50,9 @@ TAG_TPETG = Material(
     material_uuid="3302cfea-4f9b-5d8e-97ee-162561efaaa8",
 )
 # The load of spool 10's tag in F4-load-tag: the station wrote its vendor as the brand, its
-# filament's name as the material name, no GTIN, a full weight of 1000 g and a consumed
-# weight of 591.2 g (docs/nfc-tags.md). The replay doesn't compare the `tag` object.
+# filament's name as the material name, no GTIN and a full weight of 1000 g. The canceled
+# print before the trace left a consumed weight of 592.24 g on it (docs/nfc-tags.md), and the
+# trace's first `tag` reads 407.8, then 407.7. The replay doesn't compare the `tag` object.
 TAG_LOAD = dict(
     source="tag",
     name="PETG",
@@ -61,7 +62,7 @@ TAG_LOAD = dict(
     brand="Printed Solid",
     material_name="Black",
     full_weight=1000.0,
-    remaining_weight=408.8,
+    remaining_weight=407.76,
 )
 # The bridge's job for TAGGED's spool with no temperatures in Spoolman, which writes the
 # PETG preset's, built by the bridge so a change to its job shows up here.

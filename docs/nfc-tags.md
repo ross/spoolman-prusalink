@@ -728,8 +728,9 @@ wrote that day the tool counted 128 mm to 201 mm, which is 0.4 g to 0.6 g, and t
 tag's remaining weight fell by about 0.1 g. The bridge charges a load's
 whole count to the spool, so Spoolman runs ahead of the tag by most of
 each load's purge. The likely cause, read in the firmware source and
-not confirmed: the printer's usage tracker first reads a tag's weights
-after the load's purge is counted, and counts from there. F4 in
+not confirmed: the printer's usage tracker takes the tool's counter as its
+base when it notices the tag's assignment, which comes after the load's
+purge is counted, and counts from there. F4 in
 [printer-behaviors.md](printer-behaviors.md) has the citations.
 
 The same day, the printer loaded a tag whose material isn't a preset:
