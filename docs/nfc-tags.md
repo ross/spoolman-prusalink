@@ -20,8 +20,8 @@ Draft, 2026-12-08. The device is built and its firmware runs. The
 station client has read the Prusament factory tag, and it has written a
 blank tag and read it back. Workstreams 1 to 4 are done, and the four
 commands of the command line have run on the station against a throwaway
-Spoolman. The printer has loaded the factory tag and two tags the station
-wrote, and reported the factory tag's instance UUID as the codec derives
+Spoolman. The printer has loaded the factory tag and tags the station
+wrote for three spools, and reported the factory tag's instance UUID as the codec derives
 it. Workstream 5 is part done. [What has run](#what-has-run) has the
 results, and [`esphome/README.md`](../esphome/README.md#status) has the
 device's status. The codec is written and tested against the
@@ -563,7 +563,9 @@ Spoolman 0.27.1 (M13 to M15). Spoolman's decoder reads the written image
 as the spool. On 2026-12-06 all four commands ran on the station against a
 throwaway Spoolman 0.27.1. The results are below. Workstream 5 ran
 on 2026-12-08: a load from the factory tag, loads from two tags the
-station wrote, and a short print. Two of its criteria are still open. For workstreams 1 and 2, these
+station wrote, and a short print. On 2026-12-09 the printer reported the
+factory tag's instance UUID, and one criterion is still open: the
+comparison with a Prusa app image. For workstreams 1 and 2, these
 ran on hardware on 2026-12-05, with the fork's fix. The reads and writes went through the station client and
 `script/tag-station`:
 
@@ -724,18 +726,21 @@ base when it notices the tag's assignment, which comes after the load's
 purge is counted, and counts from there. F4 in
 [printer-behaviors.md](printer-behaviors.md) has the citations.
 
-A slow insertion at a tag load is charged though no filament moved. While
-the filament is pushed in, the printer turns the extruder, and the tool
-counts that motion while it reports no filament. On 2026-12-09 it counted
-254 mm that way at one load, under a gram, and 81 mm, about 0.24 g, at
-another, before the extruder's sensor read the filament. The bridge holds that count until filament is reported, then
-charges it to the spool loaded. F49 in
+A slow insertion at a tag load is charged though the extruder's sensor
+read no filament. While the filament is pushed in, the printer turns the
+gears, and the tool counts that motion with the sensor reading none. On
+2026-12-09 it counted 81 mm that way in the trace `F4c-load-factory-tag`,
+about 0.24 g, and 254 mm, under a gram, at an earlier load known from a
+summary of its samples only. The bridge doesn't read the sensor: it holds
+usage until the printer reports the load's `material`, then charges all
+of it to the spool loaded. F49 in
 [printer-behaviors.md](printer-behaviors.md) has the numbers and the
-source. Ross accepted this as a limit on 2026-12-09, one that could be
-resolved. Either of two changes would resolve it, and neither is planned:
-the firmware could leave the moves of the assisted insertion uncounted
-until the sensor reads filament, or the bridge could discount what a tool
-counts while `filament_present` reads `false` during a load.
+source, and BF31 in [bridge-findings.md](bridge-findings.md) records the
+limit, which Ross accepted on 2026-12-09 as one that could be resolved.
+Either of two changes would resolve it, and neither is planned: the
+firmware could leave the moves of the assisted insertion uncounted until
+the sensor reads filament, or the bridge could read `filament_present`
+and discount what a tool counts while it's `false` during a load.
 
 The same day, the printer loaded a tag whose material isn't a preset:
 
@@ -847,9 +852,11 @@ at the version named:
 
 These are inferred or untested:
 
-- Two tags the station wrote have been loaded on one printer: one for a
-  preset material, twice, with one short print, and one for a material
-  that isn't a preset, once. A load on another model isn't checked. The Prusa
+- Tags the station wrote for three spools have been loaded on one
+  printer: spool 10's, a preset material, twice on 2026-12-08, with one
+  short print; a test spool's, a material that isn't a preset, once on
+  2026-12-08; and spool 18's, a preset material, on 2026-12-09, written
+  over the test spool's chip. A load on another model isn't checked. The Prusa
   app on one Android phone has read one test tag the station wrote, in
   several images, and Spoolman's decoder reads the codec's images.
   Workstream 5 is the check.

@@ -838,8 +838,9 @@ reads it back, and refuses a tag that isn't blank unless you pass
 - `scan`, `import`, `attach` and `write` have run on the station, on
   2026-12-06, against a test Spoolman 0.27.1. The Prusa app on one
   Android phone has read one test tag the station wrote. A Core One L
-  has loaded a factory tag and two tags the station wrote, and the bridge
-  charged each spool with no flag. After a short print, the printer had
+  has loaded a factory tag and tags the station wrote for three spools,
+  the last written over the chip of an earlier test tag, and the bridge
+  charged and flagged the spools as the tag checks expect. After a short print, the printer had
   added the print's usage to the tag's consumed weight.
 - On a Core One L, a tag whose material isn't a preset stops at the
   printer's detail screen even with every temperature on the tag. The printer
@@ -852,14 +853,16 @@ reads it back, and refuses a tag that isn't blank unless you pass
   of the tag's by about 0.4 g a load.
 - While you push filament in for a tag load, the printer turns the
   extruder and counts that motion before its sensor sees the filament. The
-  bridge charges it, so a slow insertion adds usage that never left the
-  spool: 254 mm and 81 mm in the two cases seen, each under a gram.
+  bridge charges it, so a slow insertion adds usage counted while the
+  sensor saw no filament: 81 mm in the traced case, and 254 mm in an
+  earlier one known only from a summary of its samples, each under a
+  gram.
 - A consumed weight on a tag that's negative or not finite is ignored, and
   the output says so.
 - On a printer with a tag reader, the bridge assigns a spool from its tag
   when you load it (see [Loading a tagged spool](#loading-a-tagged-spool)).
   That's tested against the simulator. On a Core One L these cases have
-  run once each: an assignment from a shelf, the refusal of an archived
+  run: an assignment from a shelf, the refusal of an archived
   spool's tag, a reload whose spool is kept while another is moved in
   beside it, a reload of a spool moved out of the location, and a reload
   that confirms the same spool. Tag loads around a print haven't run on

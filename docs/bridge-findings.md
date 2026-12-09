@@ -11,7 +11,7 @@ finding: a fix sets its Status here.
 
 ## Reading an entry
 
-Each finding has an ID from BF1 to BF30, for "bridge finding". The single
+Each finding has an ID from BF1 to BF31, for "bridge finding". The single
 letters are taken by the scenario rows in [scenarios.md](scenarios.md) and
 the printer behaviors (F) in [printer-behaviors.md](printer-behaviors.md).
 An ID stays with its finding when the finding moves stage or is fixed.
@@ -64,6 +64,7 @@ written.
 | 1 | BF24 | Usage counted on an empty tool lands on the next spool |
 | 1 | BF25 | Printing past an empty tool leaves the filament sensors off |
 | 1 | BF27 | A filament change before a tool's first extrusion in a print looks like its print start |
+| 1 | BF31 | A tag load's slow insertion is charged as usage |
 | 1 | BF3 | A custom preamble without the input-shaper check makes every sync job wait |
 | 1 | BF2 | The bridge refuses a preamble the printer accepts |
 | 1 | BF4 | The printer's check settings change what a failed check does |
@@ -819,6 +820,42 @@ written.
   common. `test_a_runout_before_any_poll_saw_the_job_is_a_swap_before_the_print`
   and `test_an_idle_unload_then_a_print_on_the_empty_tool_is_a_swap_before_it`
   in `tests/test_print_start.py` show both.
+
+### BF31. A tag load's slow insertion is charged as usage
+
+- **Printers**: Core One and Core One L, the builds with a tag reader, at
+  a tag load outside a job: the autoload, whose assisted insertion turns
+  the gears while the filament goes in (F4). Seen on the Core One L only.
+- **What happens**: While the filament is pushed in and the extruder's
+  sensor reads none, the autoload turns the gears in 0.1 mm moves, with
+  cold moves allowed, for up to 120 s (`pause.cpp:651-686`). Once those
+  moves have refilled the unload's 40 mm gap, the tracker counts each one
+  when it's planned (`filament_tracker.cpp:22-27, 41-48`), so a slow
+  insertion counts with `filament_present` `false` (F49). The bridge
+  doesn't read `filament_present`. It holds the count while the tool
+  reports no `material` (C7), then charges it, with the load's own count,
+  to the spool loaded (S15).
+- **Effect**: The spool is charged for gear turns made while the sensor
+  read no filament: 81 mm, about 0.24 g of PLA, in `F4c-load-factory-tag`,
+  and 254 mm, about 0.76 g, at the earlier load of live check 1 on
+  2026-12-09, known from a summary of its samples only. How much filament
+  moved with the gears isn't known.
+- **Evidence**: The trace `F4c-load-factory-tag` (2026-12-09) and its
+  replay in `simulator/tests/test_traces.py`, which count with the sensor
+  reading none for several polls; the bridge's charges in live checks 1
+  and 8 ([live-checks.md](live-checks.md#the-sitting-of-2026-12-09)).
+  Read in the firmware source, as F49 in printer-behaviors.md cites. The
+  bridge's hold is `usage()` in `accounting.py`.
+- **Scenario rows**: C7, S15.
+- **To reproduce**: The `F4c-load-factory-tag` replay, with `assist_mm`
+  at 122: the counter rises while `filament_present` reads `false`.
+- **Status**: Accepted (2026-12-09). The owner ruled it an accepted limit
+  that could be resolved, maybe in the firmware. Either of two changes
+  would resolve it, and neither is planned: the firmware could leave the
+  assisted insertion's moves uncounted until the extruder's sensor reads
+  filament, or the bridge could discount what a tool counts while
+  `filament_present` reads `false` during a load, which would mean reading
+  that field.
 
 ## Multi-tool
 

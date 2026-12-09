@@ -116,8 +116,8 @@ SETTINGS = dict(
     continue_seconds=2.0,
     purge_park_seconds=1.0,
     color_seconds=2.0,
-    # The traced tag load's assisted insertion, which counted 11 mm once the slow feed had
-    # closed the gap, and its heat wait.
+    # F4-load-tag's assisted insertion, which counted 11 mm once the slow feed had closed
+    # the gap, and its heat wait. F4c-load-factory-tag's slower insertion sets its own.
     assist_mm=12.0,
     heat_seconds=3.0,
     load_rate_mm_s=5.0,
@@ -285,8 +285,11 @@ def f4c_load_factory_tag(rec: Recorder) -> None:
     """F4 with a factory tag and a slow insertion (F49): a menu unload of the tag's filament,
     which an earlier load left auto-retracted, the pull, then the autoload of the same tag.
     The filament reached the extruder's sensor slowly, so the gears' moves ran past the
-    unload's 40 mm gap and counted 81 mm with the sensor reading none, before the slow
-    feed's 41. The replay's assist is that gap plus those 81 mm."""
+    unload's 40 mm gap and counted for several polls with the sensor reading none. The
+    assist is 122 mm, the trace's count through the insertion (534 - 412), given as an
+    input. The comparison reads no millimeters, so what the replay shows is that count
+    over several polls: it passes with any assist that runs several polls past the gap
+    and fails with F4-load-tag's 12. It compares neither the UUIDs nor the `tag` object."""
     rec.printer.settings.assist_mm = 122.0
     _auto_retracted_with(rec, FACTORY)
     rec.advance(LEAD)

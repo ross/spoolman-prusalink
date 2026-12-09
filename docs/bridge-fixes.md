@@ -596,7 +596,7 @@ These rules bind, beyond AGENTS.md:
 
 ## Findings not planned
 
-These get no code. Each is documented, or Accepted under D11. BF13 isn't
+These get no code. Each is documented, or Accepted under D11 or, for BF31, by its own ruling. BF13 isn't
 in this list: D11 leaves it Open for workstream 8.
 
 | Finding | Why |
@@ -607,6 +607,7 @@ in this list: D11 leaves it Open for workstream 8.
 | BF12 | No reading shows a docked tool emptied by hand. Only a new firmware field, such as each tool's sensor state, would. The README says how to avoid it. |
 | BF22 | Changing the harness's default flips many unrelated tests. Workstream 4's new tests turn the auto-retract on themselves. |
 | BF25 | No reading shows a hand swap made while the sensors are off. Workstream 5 warns while the sensors are off, on firmware that reports the setting, and hints when a print loses usage on an empty tool. |
+| BF31 | Accepted on 2026-12-09 as a limit that could be resolved, maybe in the firmware: the firmware could leave the assisted insertion's moves uncounted until the sensor reads filament, or the bridge could read `filament_present` and discount what a tool counts while it's `false` during a load. Neither is planned. |
 
 Under D8's recommendation, BF15 to BF19, BF28 and BF29 close through the
 refusal rather than a fix. If D8 is "fix", BF15 and BF17 still have no
