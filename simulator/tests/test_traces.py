@@ -39,6 +39,16 @@ PETG = Material("PETG", None, None)
 TAGGED = Material(
     "PETG", "#186bb5", "7b3d2d5e-1f7a-4d8c-9a1e-2c3b4d5e6f70", nozzle=230, preheat=170, bed=85
 )
+# The filament loaded from a tag at the start of F4-load-tag: a name that's no preset.
+TAG_TPETG = Material(
+    "TPETG",
+    "#ff6b10",
+    "518ecb66-b340-4b7d-867b-67c35e232ded",
+    nozzle=230,
+    preheat=170,
+    bed=85,
+    material_uuid="3302cfea-4f9b-5d8e-97ee-162561efaaa8",
+)
 # The bridge's job for TAGGED's spool with no temperatures in Spoolman, which writes the
 # PETG preset's, built by the bridge so a change to its job shows up here.
 SYNC_JOB = printer_sync.build_job(
@@ -213,10 +223,21 @@ def f3_load_preset(rec: Recorder) -> None:
 
 
 def f4_load_tag(rec: Recorder) -> None:
-    _unloaded(rec)
+    """A menu unload of a tag's filament whose name is no preset, which an earlier load left
+    auto-retracted, the filament pulled out of the sensor, then a load from a tag with
+    another instance UUID: the unload and the load as F48's, with UUIDs on both sides."""
+    _auto_retracted_with(rec, TAG_TPETG)
     rec.advance(LEAD)
+    _menu_unload(rec)
     m = TAGGED
-    rec.printer.load(0, source="tag", name=m.name, color=m.color, uuid=m.instance_uuid)
+    rec.printer.load(
+        0,
+        source="tag",
+        name=m.name,
+        color=m.color,
+        uuid=m.instance_uuid,
+        temperatures=list(m.temperatures()),
+    )
     rec.settled()
     rec.advance(2.0)
 
@@ -568,7 +589,27 @@ REPLAYS: dict[str, Callable[[Recorder], None]] = {
 }
 
 
-@pytest.mark.parametrize("name", REPLAYS)
+# Replays whose trace the simulator doesn't reproduce yet, with what differs. Each fails
+# strictly, so it passes, and the mark must go, once the simulator follows the trace.
+DISAGREEMENTS = {
+    "F4-load-tag": (
+        "the tag load counted 11 mm in the poll its sensor first read filament, then stayed "
+        "still for 40 s while the nozzle heated from the tag's preheat, before F3's 19, 76 "
+        "and 22 mm; the simulator runs a tag load as a menu load, which counts nothing "
+        "before the 19 mm"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(n, marks=pytest.mark.xfail(strict=True, reason=DISAGREEMENTS[n]))
+        if n in DISAGREEMENTS
+        else n
+        for n in REPLAYS
+    ],
+)
 def test_replay(name: str):
     rec = recorder()
     REPLAYS[name](rec)

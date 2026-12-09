@@ -704,10 +704,60 @@ Against what the station wrote:
 That meets these of workstream 5's criteria: a tag the station wrote goes
 on a spool that isn't the active one, the spool is assigned and then
 loaded, it loads on the Core One L as a tag load, and the bridge charges
-the spool with no flag. These are still open: the printer's
-answer for the factory tag, the comparison with a Prusa app image of the
-same data, and whether the printer writes usage back to the tag over a
-print.
+the spool with no flag.
+
+The printer then printed from spool 10, and the print was canceled after
+about five minutes of extrusion:
+
+- The tool counted 324 mm. Over the same polls the printer's
+  `remaining_weight` for the tag fell from 408.7 g to 407.8 g, in steps of
+  0.1 g.
+- The bridge charged spool 10 those 324 mm in ten charges, about 1 g, and
+  flagged nothing.
+- After the unload, `script/tag-station read-image` read the tag at the
+  station. Its consumed weight was 592.24 g, up from the 591.2 g the
+  station wrote. Three bytes of the image differed, all in that value. The
+  main region was the same, and the image decoded.
+
+So the printer writes usage back to a tag the station wrote, and it
+changes nothing else on the tag.
+
+A load counts for little on the tag. Over each of three tag loads that
+day the tool counted 128 mm to 201 mm, which is 0.4 g to 0.6 g, and the
+tag's remaining weight fell by about 0.1 g. The bridge charges a load's
+whole count to the spool, so Spoolman runs ahead of the tag by most of
+each load's purge. Why the printer counts so little of a load isn't read
+in the firmware source.
+
+The same day, the printer loaded a tag whose material isn't a preset:
+
+- A spool made for the test in the deployed Spoolman, with the vendor Tag
+  Test, the name Custom PETG, the material `TPETG`, 230 °C and 85 °C, and
+  1000 g, was written to a second blank tag. The filament loaded was PETG.
+- The printer stopped with "Some of the parameters on the OpenPrintTag
+  were missing or invalid", with OK as the only choice. OK opened the
+  tag's detail screen, which showed the tag's values with no field marked
+  and no field for an idler door, and a Confirm at the bottom.
+- Left alone, that screen gave way to the list of presets. The second
+  time, Confirm carried the load on to its purge.
+- The printer then reported the name `TPETG`, 230, 170 and 85, the color
+  `#ff6b10` for the tag's `ff6a13`, the tag's instance UUID, the
+  `material_uuid` that the codec derives from the brand name and the
+  tag's `material_name`, and a `tag` object with the tag's weights. No
+  preset has that name, so the temperatures came from the tag.
+- The bridge charged the load to the test spool, flagged nothing, and
+  sent the printer no write. The test spool was deleted afterward.
+
+So on the Core One L a tag whose material isn't a preset loads as a tag
+load with the tag's values, after one Confirm.
+
+The last load of the day, of spool 10 from its tag after a menu unload of
+the `TPETG` filament, is the trace `F4-load-tag`. F4 in
+[printer-behaviors.md](printer-behaviors.md) has what it shows.
+
+Of workstream 5's criteria, these are still open: the printer's answer
+for the factory tag, and the comparison with a Prusa app image of the
+same data.
 
 ## Upstream
 
@@ -766,22 +816,22 @@ at the version named:
 
 These are inferred or untested:
 
-- One tag the station wrote has been loaded on one printer, once, for a
-  preset material. Whether the printer writes usage back to that tag over
-  a print isn't checked, and neither is a load on another model. The Prusa
+- Two tags the station wrote have been loaded on one printer: one for a
+  preset material, twice, with one short print, and one for a material
+  that isn't a preset, once. A load on another model isn't checked. The Prusa
   app on one Android phone has read one test tag the station wrote, in
   several images, and Spoolman's decoder reads the codec's images.
   Workstream 5 is the check.
 - What the printer does with a record in the long form isn't checked. The
   app answered "scan failed" to it on one phone, and the station doesn't
   write it.
-- On Core One and Core One L builds, a tag whose name isn't a preset's
-  may always stop at the tag's detail screen, whatever temperatures it
-  carries. Those builds start `requires_ht_idler_door` as missing, and no
-  tag field sets it. That's read in the firmware source at `7d9a6f1`.
-  It qualifies "or no temperature below is missing" in
-  [What a tag must carry](#what-a-tag-must-carry). Workstream 5 is the
-  check.
+- On the Core One L, a tag whose name isn't a preset's stopped at the
+  tag's detail screen with every temperature on the tag, and loaded after
+  a Confirm. That was seen once, on 2026-12-08. The cause is read in the
+  firmware source at `7d9a6f1` and not confirmed: those builds start
+  `requires_ht_idler_door` as missing, and no tag field sets it. A Core
+  One isn't checked. This qualifies "or no temperature below is missing"
+  in [What a tag must carry](#what-a-tag-must-carry).
 - `Spoolman.tag_holder()` finds a UID's holder with the `tag` filter of
   Spoolman's spool and filament lists, which 0.27.0 added. The integration
   suite runs it on 0.27.1. An older Spoolman is expected to ignore a query

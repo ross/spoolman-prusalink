@@ -702,9 +702,9 @@ spool. A blank tag is one whose bytes the reader holds are all zero.
   color, a weight of filament, and temperatures for a material that isn't
   a printer preset. Without these, the printer treats the tag as a menu
   load, stops at the tag's detail screen, or stops tracking usage. On a
-  Core One or Core One L, a tag whose material isn't a preset may stop at
-  the detail screen whatever temperatures it carries. That's read in the
-  firmware source, and it hasn't been seen on a printer.
+  Core One L, a tag whose material isn't a preset stops at the detail
+  screen whatever temperatures it carries, and loads with the tag's values
+  once you press **Confirm**.
 - A spool whose names, GTIN, and colors together don't fit the tag. The record
   payload is at most 255 bytes, which leaves the main region 217 bytes, and a
   spool with the longest names and five secondary colors needs 223.
@@ -766,11 +766,18 @@ reads it back, and refuses a tag that isn't blank unless you pass
 - `scan`, `import`, `attach` and `write` have run on the station, on
   2026-12-06, against a test Spoolman 0.27.1. The Prusa app on one
   Android phone has read one test tag the station wrote. A Core One L
-  has loaded a factory tag and one tag the station wrote, and the bridge
-  charged both spools with no flag.
-- On a Core One or Core One L, a tag whose material isn't a preset may stop
-  at the printer's detail screen whatever temperatures it carries. That's
-  read in the firmware source, and it hasn't been seen on a printer.
+  has loaded a factory tag and two tags the station wrote, and the bridge
+  charged each spool with no flag. After a short print, the printer had
+  added the print's usage to the tag's consumed weight.
+- On a Core One L, a tag whose material isn't a preset stops at the
+  printer's detail screen whatever temperatures it carries. The printer
+  says some parameters are missing or invalid and marks none. Press
+  **Confirm** before the screen gives way to the preset list, and the
+  load goes on with the tag's values. That was seen once, and a Core One
+  is expected to do the same.
+- The printer counts little of a load's purge against the tag's weight,
+  and the bridge charges all of it, so Spoolman's used weight runs ahead
+  of the tag's by about 0.4 g a load.
 - A consumed weight on a tag that's negative or not finite is ignored, and
   the output says so.
 - The bridge doesn't assign a spool from its tag. Assign the spool to the
