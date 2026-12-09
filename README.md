@@ -853,7 +853,7 @@ reads it back, and refuses a tag that isn't blank unless you pass
 - While you push filament in for a tag load, the printer turns the
   extruder and counts that motion before its sensor sees the filament. The
   bridge charges it, so a slow insertion adds usage that never left the
-  spool: 254 mm, under a gram, in the one case seen.
+  spool: 254 mm and 81 mm in the two cases seen, each under a gram.
 - A consumed weight on a tag that's negative or not finite is ignored, and
   the output says so.
 - On a printer with a tag reader, the bridge assigns a spool from its tag

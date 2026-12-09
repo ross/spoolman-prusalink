@@ -118,7 +118,7 @@ other checks act at the poll that first shows the tag.
 | 5 | S4, S15 | Unload B, and wait for the poll that records the unconfirmed swap. Tell whoever runs whale's deploy (the `composed` session), then restart the bridge (`ssh whale sudo /usr/local/bin/docker restart spoolman-prusalink`), and load B from its tag. | No tag line: a restart is a blind spell, so the tag confirms and moves nothing (Q13). B keeps the unconfirmed-swap flag. | B loaded and active, with the unconfirmed-swap flag. | To run |
 | 6 | S16 | Unload B, and wait for the poll that records the unconfirmed swap. Load B from its tag, and as the load's purge starts, move A into the location in Spoolman, leaving B there (note 3). | `tag_kept` and `tag_confirmed` in one poll: B stays active, and A moves out. No spool is flagged. A miss is correct too, and note 3 says what it logs. | B loaded and active. A out of the location. | To run |
 | 7 | S15 | Unload B. Move B to a shelf in Spoolman, then load B from its tag. | `tag_assigned` for B, and B moves back into the location. At the next poll, `tag_claimed` with no spool active, moving nothing, and the load's usage is charged to B. This holds whether or not a poll saw the unload before the move; only the lines differ (note 4). | B loaded and active. | To run |
-| 8 | S4 | Unload B, and wait for the poll that records the unconfirmed swap. Load B again from its tag. | `tag_confirmed` for B, and the unconfirmed-swap flag clears. Nothing moves. | B loaded and active, with no flag. | To run |
+| 8 | S4 | Unload B, and wait for the poll that records the unconfirmed swap. Load B again from its tag. | `tag_confirmed` for B, and the unconfirmed-swap flag clears. Nothing moves. | B loaded and active, with no flag. | Passed, 2026-12-09: B spool 23 |
 | 9 | S4, S15 | Run a short print with B, and let it finish. Unload from the finished screen before dismissing it, if the printer allows; if it doesn't, dismiss the screen, unload, and note that. Load A from its tag. | No `swap_assumed` at the print's start, since check 8 confirmed B (S4). After the load, as check 1 with A and B swapped. If the status shows a job at the unload, see note 5. | A loaded and active. B out of the location. | To run |
 | 10 | S15 | Unload A, pull its filament out of the sensor, and wait for the poll that records the unconfirmed swap. Start a print of about ten minutes at the printer. Choose Print at the warning that the tool has no filament, then Yes at the filament-not-inserted screen, and load B from its tag. Wait at the color question for 60 s, then let the print go on. | One of the three cases in note 6; record which. In the first, `tag_assigned` for B in place of A, then `tag_claimed`. | B loaded and active, printing, once note 6's claim is done. | To run |
 | 11 | P4 | During check 10's print, run Tune > Change filament, and reload with A from its tag. After the print, move A into the location in Spoolman. | The bridge confirms nothing and moves nothing: the swap stays open and flagged until the next print start (P4). The rest of the print is charged to B. Moving A in afterward confirms the swap, moves that usage to A, and moves B out (P2); note 7 lists the other lines. | A loaded and active. The tool reads as the bridge's sync job wrote it, not as loaded from A's tag. B out of the location. | To run |
@@ -247,7 +247,8 @@ cycles, and are left to the suites. With check 4 skipped there's no T. Check
 in check 11's row and in note 7.
 
 **Check 1.** The probe recorded it as `F4c-load-factory-tag`, which was lost
-before it was committed (F49 in printer-behaviors.md). The menu unload of A
+before it was committed, and check 8 recorded the trace again (F49 in
+printer-behaviors.md). The menu unload of A
 ran from 10:49:38 to 10:49:41, and the filament was pulled at 10:49:58. The
 load of B from its tag started at 10:52:23, the extruder's sensor read
 filament at 10:53:44, and the printer first reported B's tag at 10:56:22.
@@ -278,6 +279,31 @@ The bridge held usage while the tool counted with no filament reported, which
 is the load's slow insertion (F49). Its 254 mm are in the 390 mm charged to
 B, an accepted limit that
 [nfc-tags.md](nfc-tags.md#what-has-run) records.
+
+**Check 8.** It ran out of order, right after check 1, to record the trace
+again. It left B loaded and active with no flag, as check 1 had, so the
+other checks start as their rows say. The probe recorded it as
+`F4c-load-factory-tag`. The menu unload of B ran from 12:50:42 to 12:50:45,
+and the filament was pulled at 12:50:50. About 30 s after the printer read
+the tag, the filament went in: the load started at 12:52:15, the extruder's
+sensor read filament at 12:52:47, the printer first reported B's tag at
+12:53:41, and the load ended at 12:54:39. The bridge logged:
+
+```
+12:51:03 INFO [Core One L+] 1 unload(s); 0 mm before the unload goes to spool 23
+12:51:03 WARNING [Core One L+] filament unloaded but Spoolman still assigns spool 23; if a different spool went in, move it into this tool's location before the next print starts
+12:51:04 INFO set flag on spool 23: Core One L+: filament was unloaded with no Spoolman change. If a different spool went in, move it into Core One L+ before the next print.
+12:53:04 WARNING [Core One L+] holding usage until filament is reported
+12:54:04 INFO [Core One L+] the tag loaded is spool 23's: the unload was a reload of the same spool, so the 0 mm charged to it since the unload stays there
+12:54:04 INFO [Core One L+] CHARGE spool 23 (Prusament Galaxy Black): +217 mm ≈ +0.65 g (extruded)
+12:54:04 WARNING [Core One L+] no longer: holding usage until filament is reported
+12:54:07 INFO cleared flag on spool 23
+12:54:37 INFO [Core One L+] CHARGE spool 23 (Prusament Galaxy Black): +22 mm ≈ +0.07 g (extruded)
+```
+
+Afterward Spoolman had spool 23 in Core One L+ with no flag, and nothing
+had moved. The bridge charged B the load's 239 mm, the trace's count,
+which includes the 81 mm counted with no filament reported (F49).
 
 ## Rules for anything live
 

@@ -64,6 +64,30 @@ TAG_LOAD = dict(
     full_weight=1000.0,
     remaining_weight=407.76,
 )
+# Spool 23's factory Prusament tag in F4c-load-factory-tag, as the printer reported it: its
+# material and package UUIDs are the ones derived from these names and this GTIN.
+TAG_FACTORY = dict(
+    source="tag",
+    name="PLA",
+    color="#393939",
+    uuid="37bbcd29-f15a-5674-988a-d0bae73466cd",
+    temperatures=[215, 170, 50],
+    brand="Prusament",
+    material_name="PLA Prusa Galaxy Black",
+    gtin=8594173675001,
+    full_weight=1074.0,
+    remaining_weight=1073.9,
+)
+FACTORY = Material(
+    "PLA",
+    "#393939",
+    TAG_FACTORY["uuid"],
+    nozzle=215,
+    preheat=170,
+    bed=50,
+    material_uuid="1aaca54a-431f-5601-adf5-85dd018f487f",
+    package_uuid="6e0aece2-1daf-5f2a-ba20-697968ec7d14",
+)
 # The bridge's job for TAGGED's spool with no temperatures in Spoolman, which writes the
 # PETG preset's, built by the bridge so a change to its job shows up here.
 SYNC_JOB = printer_sync.build_job(
@@ -253,6 +277,21 @@ def f4_load_tag(rec: Recorder) -> None:
     rec.advance(LEAD)
     _menu_unload(rec)
     rec.printer.load(0, **TAG_LOAD)
+    rec.settled()
+    rec.advance(2.0)
+
+
+def f4c_load_factory_tag(rec: Recorder) -> None:
+    """F4 with a factory tag and a slow insertion (F49): a menu unload of the tag's filament,
+    which an earlier load left auto-retracted, the pull, then the autoload of the same tag.
+    The filament reached the extruder's sensor slowly, so the gears' moves ran past the
+    unload's 40 mm gap and counted 81 mm with the sensor reading none, before the slow
+    feed's 41. The replay's assist is that gap plus those 81 mm."""
+    rec.printer.settings.assist_mm = 122.0
+    _auto_retracted_with(rec, FACTORY)
+    rec.advance(LEAD)
+    _menu_unload(rec)
+    rec.printer.load(0, **TAG_FACTORY)
     rec.settled()
     rec.advance(2.0)
 
@@ -583,6 +622,7 @@ REPLAYS: dict[str, Callable[[Recorder], None]] = {
     "F2-unload": f2_unload,
     "F3-load-preset": f3_load_preset,
     "F4-load-tag": f4_load_tag,
+    "F4c-load-factory-tag": f4c_load_factory_tag,
     "F5-print": f5_print,
     "F6-pause-resume": f6_pause_resume,
     "F7-cancel": f7_cancel,

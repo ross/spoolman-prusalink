@@ -726,8 +726,8 @@ purge is counted, and counts from there. F4 in
 A slow insertion at a tag load is charged though no filament moved. While
 the filament is pushed in, the printer turns the extruder, and the tool
 counts that motion while it reports no filament. On 2026-12-09 it counted
-254 mm that way, under a gram, before the extruder's sensor read the
-filament. The bridge holds that count until filament is reported, then
+254 mm that way at one load, under a gram, and 81 mm, about 0.24 g, at
+another, before the extruder's sensor read the filament. The bridge holds that count until filament is reported, then
 charges it to the spool loaded. F49 in
 [printer-behaviors.md](printer-behaviors.md) has the numbers and the
 source. Ross accepted this as a limit on 2026-12-09, one that could be
@@ -779,9 +779,11 @@ package UUIDs are the ones derived for the brand Prusament, the material
 name PLA Prusa Galaxy Black, and the GTIN 8594173675001; the answer
 doesn't show whether the tag stores them or the printer derived them. The
 full weight equals the initial weight that `import` took from the tag on
-2026-12-06. The trace was lost before
-it was committed, and the values above are from its saved summary; F4 in
-[printer-behaviors.md](printer-behaviors.md) has the load's sequence.
+2026-12-06. That load's trace was lost before it was committed, and the
+values above are from its saved summary. Live check 8 loaded the same tag
+later that day, and its trace, `F4c-load-factory-tag`, shows the same
+`material` and `tag` full weight; F4 in
+[printer-behaviors.md](printer-behaviors.md) has both loads' sequences.
 
 That meets the criterion that the printer reports the instance UUID the
 codec derived for the factory tag. Of workstream 5's criteria, the
