@@ -16,11 +16,12 @@ The plan also adds two bridge changes. Loading a tagged spool on a
 printer with a tag reader assigns the spool, and the bridge drives the
 station itself ([workstreams 8 and 9](#workstreams)).
 
-Draft, 2026-12-06. The device is built and its firmware runs. The
+Draft, 2026-12-08. The device is built and its firmware runs. The
 station client has read the Prusament factory tag, and it has written a
 blank tag and read it back. Workstreams 1 to 4 are done, and the four
 commands of the command line have run on the station against a throwaway
-Spoolman. [What has run](#what-has-run) has the
+Spoolman. The printer has loaded the factory tag once (workstream 5's
+first part). [What has run](#what-has-run) has the
 results, and [`esphome/README.md`](../esphome/README.md#status) has the
 device's status. The codec is written and tested against the
 specification's images, the firmware's, and Spoolman's decoder. The
@@ -619,6 +620,25 @@ tag. The app read the short form with and without the URI record. The
 station writes the last layout (D18). The image the app read is
 `tests/fixtures/station-written-tag.bin`.
 
+On 2026-12-08 the Core One L, with a tag reader fitted (D12), loaded the
+Prusament spool from its factory tag. This is the first tag load on the
+printer, and the first part of workstream 5:
+
+- The spool was in Spoolman already, entered by hand, with the instance
+  UUID `37bbcd29-f15a-5674-988a-d0bae73466cd`. That's the UUID `scan`
+  derived for the factory tag on the station, from the chip's UID.
+- The spool was assigned to the tool's location in Spoolman first, and then
+  loaded. The printer recognized the tag and loaded the spool.
+- The bridge wasn't polling during the load: the printer's network cable was
+  out. At its first poll afterward the bridge logged a reboot, one unload,
+  and a swap from the spool it had as active to the factory spool. It
+  charged the load's 342 mm to the factory spool, moved the old spool, which
+  was still in the location, to no location, and flagged neither spool.
+
+The bridge saw the result of the load and not its sequence. Its log names
+no UUID, so the run shows that the bridge raised no UUID conflict, not what
+the printer reported. The printer's answer wasn't recorded.
+
 ## Upstream
 
 The upstream component's design matches this plan: the reader hands over
@@ -676,8 +696,9 @@ at the version named:
 
 These are inferred or untested:
 
-- No tag the station wrote has been loaded on a printer. The Prusa app
-  on one Android phone has read one test tag the station wrote, and
+- No tag the station wrote has been loaded on a printer. The printer has
+  loaded the factory tag, once, while the bridge wasn't polling. The Prusa
+  app on one Android phone has read one test tag the station wrote, and
   Spoolman's decoder reads the codec's images. Workstream 5
   is the check.
 - What the printer does with a record in the long form isn't checked. The
