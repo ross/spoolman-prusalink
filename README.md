@@ -352,8 +352,8 @@ poll. What it does depends on whose the tag is:
   another tool's location. At the next poll it takes the spool as loaded,
   as a claim does: the usage since the unload moves to it, and the spool
   that was there, a staged spool included, is moved out of the location.
-  A tag is definitive: it also overrides a move you made in Spoolman
-  since the unload: if you moved the spool out of this tool's location,
+  A tag is definitive (Ross's ruling of 2026-12-09): it also overrides a
+  move you made in Spoolman since the unload: if you moved the spool out of this tool's location,
   or another spool in, the tag's spool stays or goes back in, and every
   other spool goes out. The spool moves even from a print running on another printer:
   - If that printer still has the spool loaded, which means two tags carry
@@ -395,7 +395,8 @@ next unload or a claim:
   spool its own UUID, or rewrite the tag, then unload and load again.
 
 If the bridge can't move the spool, it logs the error once and tries again
-at each poll. Before each try it reads the spool again, and it doesn't move
+at each poll, until the next unload ends the retry. That unload leaves
+every charge where it was. Before each try it reads the spool again, and it doesn't move
 a spool that was deleted, archived, or moved by you since its last read.
 
 ### Claims

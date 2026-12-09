@@ -2423,118 +2423,161 @@ def charged_to(*results):
     return {i: mm for i, mm in total.items() if mm}
 
 
-@pytest.mark.parametrize(
-    "tagged, first, second, empty, kinds, end",
-    [
-        # The old active spool's tag.
-        pytest.param(
-            7, loc(7), loc(7), False, [K.TAG_CONFIRMED], (7, 7, (), None), id="7-kept-alone"
-        ),
-        pytest.param(
-            7,
-            loc(7, 8),
-            loc(7),
-            False,
-            [K.TAG_KEPT, K.TAG_CONFIRMED],
-            (7, 7, (), None),
-            id="7-kept-8-staged",
-        ),
-        pytest.param(
-            7,
-            loc(),
-            loc(7),
-            False,
-            [K.TAG_ASSIGNED, K.SWAP_UNASSIGNED, K.HOLD_UNASSIGNED],
-            (7, 7, (), None),
-            id="7-moved-out",
-        ),
-        pytest.param(
-            7,
-            loc(8),
-            loc(7, 8),
-            False,
-            [K.TAG_ASSIGNED, K.SWAP_CONFIRMED],
-            (7, 7, (8,), None),
-            id="7-moved-out-8-moved-in",
-        ),
-        # The tag of a spool in the location that isn't the old active one.
-        pytest.param(
-            8,
-            loc(7, 8),
-            loc(8),
-            False,
-            [K.TAG_ASSIGNED, K.TAG_CLAIMED],
-            (8, 8, (), None),
-            id="8-staged-7-kept",
-        ),
-        pytest.param(
-            8,
-            loc(8),
-            loc(8),
-            False,
-            [K.TAG_ASSIGNED, K.TAG_CLAIMED],
-            (8, 8, (), None),
-            id="8-moved-in-7-moved-out",
-        ),
-        # The tag of a spool elsewhere.
-        pytest.param(
-            9, loc(7), loc(7, 9), False, [K.TAG_ASSIGNED], (9, 9, (7,), None), id="9-7-kept"
-        ),
-        pytest.param(
-            9,
-            loc(7, 8),
-            loc(8, 9),
-            False,
-            [K.TAG_ASSIGNED, K.SWAP_CONFIRMED],
-            (9, 9, (8,), None),
-            id="9-7-kept-8-staged",
-        ),
-        pytest.param(
-            9,
-            loc(8),
-            loc(8, 9),
-            False,
-            [K.TAG_ASSIGNED, K.SWAP_CONFIRMED],
-            (9, 9, (8,), None),
-            id="9-7-moved-out-8-moved-in",
-        ),
-        pytest.param(
-            9,
-            loc(),
-            loc(9),
-            False,
-            [K.TAG_ASSIGNED, K.SWAP_UNASSIGNED, K.HOLD_UNASSIGNED],
-            (9, 9, (), None),
-            id="9-7-moved-out",
-        ),
-        # An empty tool.
-        pytest.param(
-            9,
-            loc(),
-            loc(9),
-            True,
-            [K.TAG_ASSIGNED, K.HOLD_UNASSIGNED],
-            (9, 9, (), None),
-            id="empty-9-elsewhere",
-        ),
-        pytest.param(
-            8,
-            loc(8),
-            loc(8),
-            True,
-            [K.TAG_ASSIGNED, K.TAG_CLAIMED],
-            (8, 8, (), None),
-            id="empty-8-moved-in",
-        ),
-    ],
-)
-def test_a_fresh_tag_load_names_the_spool_left_alone_in_the_location(
-    tagged, first, second, empty, kinds, end
-):
+# Each cell: the tag's spool, the location at the tag poll and at the next, whether the
+# tool was empty at the unload, the events at the tag poll, its evictions and charges, the
+# next poll's charges, and the end state: active, assigned, evict.
+CELLS = {
+    # The old active spool's tag.
+    "7-kept-alone": (7, [7], [7], False, [K.TAG_CONFIRMED], (), {7: 30}, {7: 10}, (7, 7, ())),
+    "7-kept-8-staged": (
+        7,
+        [7, 8],
+        [7],
+        False,
+        [K.TAG_KEPT, K.TAG_CONFIRMED],
+        (8,),
+        {7: 30},
+        {7: 10},
+        (7, 7, ()),
+    ),
+    "7-moved-out": (
+        7,
+        [],
+        [7],
+        False,
+        [K.TAG_ASSIGNED, K.SWAP_UNASSIGNED, K.HOLD_UNASSIGNED],
+        (),
+        {},
+        {7: 40},
+        (7, 7, ()),
+    ),
+    # Spool 8 confirms the swap at the tag poll and is charged, then gives way at the next.
+    "7-moved-out-8-moved-in": (
+        7,
+        [8],
+        [7, 8],
+        False,
+        [K.TAG_ASSIGNED, K.SWAP_CONFIRMED],
+        (),
+        {8: 30},
+        {7: 40, 8: -30},
+        (7, 7, (8,)),
+    ),
+    # The tag of a spool in the location that isn't the old active one.
+    "8-staged-7-kept": (
+        8,
+        [7, 8],
+        [8],
+        False,
+        [K.TAG_ASSIGNED, K.TAG_CLAIMED],
+        (7,),
+        {8: 30},
+        {8: 10},
+        (8, 8, ()),
+    ),
+    "8-moved-in-7-moved-out": (
+        8,
+        [8],
+        [8],
+        False,
+        [K.TAG_ASSIGNED, K.TAG_CLAIMED],
+        (),
+        {8: 30},
+        {8: 10},
+        (8, 8, ()),
+    ),
+    # The tag of a spool elsewhere: the spool charged at the tag poll gives way at the next.
+    "9-7-kept": (
+        9,
+        [7],
+        [7, 9],
+        False,
+        [K.TAG_ASSIGNED],
+        (),
+        {7: 30},
+        {9: 40, 7: -30},
+        (9, 9, (7,)),
+    ),
+    "9-7-kept-8-staged": (
+        9,
+        [7, 8],
+        [8, 9],
+        False,
+        [K.TAG_ASSIGNED, K.SWAP_CONFIRMED],
+        (7,),
+        {8: 30},
+        {9: 40, 8: -30},
+        (9, 9, (8,)),
+    ),
+    "9-7-moved-out-8-moved-in": (
+        9,
+        [8],
+        [8, 9],
+        False,
+        [K.TAG_ASSIGNED, K.SWAP_CONFIRMED],
+        (),
+        {8: 30},
+        {9: 40, 8: -30},
+        (9, 9, (8,)),
+    ),
+    "9-7-moved-out": (
+        9,
+        [],
+        [9],
+        False,
+        [K.TAG_ASSIGNED, K.SWAP_UNASSIGNED, K.HOLD_UNASSIGNED],
+        (),
+        {},
+        {9: 40},
+        (9, 9, ()),
+    ),
+    # An empty tool.
+    "empty-9-elsewhere": (
+        9,
+        [],
+        [9],
+        True,
+        [K.TAG_ASSIGNED, K.HOLD_UNASSIGNED],
+        (),
+        {},
+        {9: 40},
+        (9, 9, ()),
+    ),
+    "empty-8-moved-in": (
+        8,
+        [8],
+        [8],
+        True,
+        [K.TAG_ASSIGNED, K.TAG_CLAIMED],
+        (),
+        {8: 30},
+        {8: 10},
+        (8, 8, ()),
+    ),
+    "empty-9-8-staged": (
+        9,
+        [8],
+        [8, 9],
+        True,
+        [K.TAG_ASSIGNED, K.ASSIGNMENT_CHANGED],
+        (),
+        {8: 30},
+        {9: 40, 8: -30},
+        (9, 9, (8,)),
+    ),
+}
+
+
+@pytest.mark.parametrize("cell", list(CELLS))
+def test_a_fresh_tag_load_names_the_spool_left_alone_in_the_location(cell):
+    tagged, first, second, empty, kinds, evict, charged, then, end = CELLS[cell]
     one, two = tag_cell(tagged, first, second, empty=empty)
     assert [k for k in kinds_of(one) if k is not K.HOLD_EMPTY] == kinds
+    assert one.state.evict == evict
+    assert charged_to(one) == charged
+    assert charged_to(two) == then
     st = two.state
-    assert (st.active, st.assigned, st.evict, st.tagged) == end
+    assert (st.active, st.assigned, st.evict, st.tagged) == (*end, None)
     assert st.swap is None and st.refused is None
     # Everything since the unload, 40 mm, ends on the tag's spool.
     assert charged_to(one, two) == {tagged: 40}
