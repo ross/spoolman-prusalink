@@ -141,7 +141,11 @@ Notes:
    ("spool C staged; still charging spool T until the printer reports an
    unload"), and the skip warning never comes. To get back, move T and C
    out, then unload B and load it from its tag, which assigns B again
-   (S15), and go on with check 5.
+   (S15), and go on with check 5. A miss on the way out also charges the
+   load's usage, held while the tool was skipped, to the spool that took
+   the swap: move that usage back to B. That spool is flagged "printer
+   filament differs: the loaded tag is spool B's" until the recovery's
+   unload.
 3. Check 6 needs the poll that first shows B's tag to be the first to show
    A in the location. The printer shows a tag's filament only once the
    nozzle has heated and the purge starts (F4), so move A in then. Two
