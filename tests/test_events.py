@@ -161,6 +161,16 @@ MESSAGES = [
         "spool loaded",
     ),
     (
+        ev.TagAssigned(7, 7),
+        "the tag loaded is spool 7's, which was moved out of this location since the "
+        "unload: moving it back in and taking it as the spool loaded",
+    ),
+    (
+        ev.TagKept(7, 8),
+        "the tag loaded is spool 7's, which is still in this location: keeping it as the "
+        "spool loaded, and moving spool 8 out",
+    ),
+    (
         ev.TagUnknown("u-1"),
         "the tag loaded has instance UUID u-1, which no spool in Spoolman has; import its "
         "spool, or attach the tag to its spool, at the tag station",

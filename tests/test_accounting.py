@@ -2387,6 +2387,159 @@ def test_a_tag_after_an_unload_with_a_job_showing_confirms_nothing():
     assert res.state.swap == SwapFlag(7, 30)
 
 
+# The poll that first shows a fresh tag load, cell by cell. Spool 7 was active and
+# assigned at the unload (none, for the empty tool), spool 8 is another spool, and spool 9
+# is elsewhere. Between the unload and the tag load, Spoolman may have moved spool 7 out
+# and spool 8 in. The rule: the tag names the spool in the tool, which ends up alone in
+# the location and charged from the unload; every other spool there gives way.
+
+K = EventKind
+
+
+def tag_cell(tagged, first, second, *, empty=False):
+    """The poll that shows `tagged`'s tag at location `first`, then the next at `second`,
+    with the caller's moves and evictions done. Returns both results."""
+    if empty:
+        _, _, state = run([(BOOT, r(100), loc())])
+        state = account(state, BOOT, r(120, None, 1, 120), loc()).state
+    else:
+        state = unloaded_7()
+    uuid = f"{tagged:08d}-0000-4000-8000-000000000000"
+    owner = TagOwner(uuid, (tagged,))
+
+    def mine(spool_id):
+        return spool_id == tagged
+
+    one = account(state, BOOT, r(150, tag(uuid), 1, 120), first, None, mine, tag=owner)
+    two = account(one.state, BOOT, r(160, tag(uuid), 1, 120), second, None, mine, tag=owner)
+    return one, two
+
+
+def charged_to(*results):
+    total = {}
+    for res in results:
+        for c in res.charges:
+            total[c.spool_id] = total.get(c.spool_id, 0) + c.mm
+    return {i: mm for i, mm in total.items() if mm}
+
+
+@pytest.mark.parametrize(
+    "tagged, first, second, empty, kinds, end",
+    [
+        # The old active spool's tag.
+        pytest.param(
+            7, loc(7), loc(7), False, [K.TAG_CONFIRMED], (7, 7, (), None), id="7-kept-alone"
+        ),
+        pytest.param(
+            7,
+            loc(7, 8),
+            loc(7),
+            False,
+            [K.TAG_KEPT, K.TAG_CONFIRMED],
+            (7, 7, (), None),
+            id="7-kept-8-staged",
+        ),
+        pytest.param(
+            7,
+            loc(),
+            loc(7),
+            False,
+            [K.TAG_ASSIGNED, K.SWAP_UNASSIGNED, K.HOLD_UNASSIGNED],
+            (7, 7, (), None),
+            id="7-moved-out",
+        ),
+        pytest.param(
+            7,
+            loc(8),
+            loc(7, 8),
+            False,
+            [K.TAG_ASSIGNED, K.SWAP_CONFIRMED],
+            (7, 7, (8,), None),
+            id="7-moved-out-8-moved-in",
+        ),
+        # The tag of a spool in the location that isn't the old active one.
+        pytest.param(
+            8,
+            loc(7, 8),
+            loc(8),
+            False,
+            [K.TAG_ASSIGNED, K.TAG_CLAIMED],
+            (8, 8, (), None),
+            id="8-staged-7-kept",
+        ),
+        pytest.param(
+            8,
+            loc(8),
+            loc(8),
+            False,
+            [K.TAG_ASSIGNED, K.TAG_CLAIMED],
+            (8, 8, (), None),
+            id="8-moved-in-7-moved-out",
+        ),
+        # The tag of a spool elsewhere.
+        pytest.param(
+            9, loc(7), loc(7, 9), False, [K.TAG_ASSIGNED], (9, 9, (7,), None), id="9-7-kept"
+        ),
+        pytest.param(
+            9,
+            loc(7, 8),
+            loc(8, 9),
+            False,
+            [K.TAG_ASSIGNED, K.SWAP_CONFIRMED],
+            (9, 9, (8,), None),
+            id="9-7-kept-8-staged",
+        ),
+        pytest.param(
+            9,
+            loc(8),
+            loc(8, 9),
+            False,
+            [K.TAG_ASSIGNED, K.SWAP_CONFIRMED],
+            (9, 9, (8,), None),
+            id="9-7-moved-out-8-moved-in",
+        ),
+        pytest.param(
+            9,
+            loc(),
+            loc(9),
+            False,
+            [K.TAG_ASSIGNED, K.SWAP_UNASSIGNED, K.HOLD_UNASSIGNED],
+            (9, 9, (), None),
+            id="9-7-moved-out",
+        ),
+        # An empty tool.
+        pytest.param(
+            9,
+            loc(),
+            loc(9),
+            True,
+            [K.TAG_ASSIGNED, K.HOLD_UNASSIGNED],
+            (9, 9, (), None),
+            id="empty-9-elsewhere",
+        ),
+        pytest.param(
+            8,
+            loc(8),
+            loc(8),
+            True,
+            [K.TAG_ASSIGNED, K.TAG_CLAIMED],
+            (8, 8, (), None),
+            id="empty-8-moved-in",
+        ),
+    ],
+)
+def test_a_fresh_tag_load_names_the_spool_left_alone_in_the_location(
+    tagged, first, second, empty, kinds, end
+):
+    one, two = tag_cell(tagged, first, second, empty=empty)
+    assert [k for k in kinds_of(one) if k is not K.HOLD_EMPTY] == kinds
+    st = two.state
+    assert (st.active, st.assigned, st.evict, st.tagged) == end
+    assert st.swap is None and st.refused is None
+    # Everything since the unload, 40 mm, ends on the tag's spool.
+    assert charged_to(one, two) == {tagged: 40}
+
+
 # Legal states
 
 # A state that has seen the printer, with spool 7 active and assigned.

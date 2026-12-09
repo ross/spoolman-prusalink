@@ -102,6 +102,7 @@ from .events import (
     TagAssigned,
     TagClaimed,
     TagConfirmed,
+    TagKept,
     TagRefusal,
     TagShared,
     TagUnknown,
@@ -876,12 +877,22 @@ class _Poll:
             # conflict (Q10), as for a tag that isn't fresh.
             if not self.certain():
                 self.event(TagUnknown(tag.uuid))
-        elif tag.spools[0] != current.active or tag.spools[0] != current.assigned:
+        elif tag.spools[0] == current.active and tag.spools[0] in self.location_ids:
+            # The active spool's own tag, with the spool still in the location: it stays,
+            # and a spool staged since the unload gives way (S16). The swap is then the
+            # tag's to confirm.
+            spool = tag.spools[0]
+            if current.assigned != spool:
+                staged = current.assigned
+                assert staged is not None  # Two spools are in the location.
+                self.event(TagKept(spool, staged))
+                current.assigned = spool
+                current.evict = (*current.evict, staged)
+        else:
             # Wherever the spool is, even active in a print on another printer: the tag
             # is definitive, and the spool goes to the tool whose reader saw it (X18).
-            # The active spool's own tag counts as its own only while the spool is still
-            # in the location: a move out in Spoolman since the unload gives way to the
-            # tag, which moves the spool back in (S15).
+            # The active spool's own tag, after Spoolman moved the spool out since the
+            # unload, moves it back in (S15).
             spool = tag.spools[0]
             self.event(TagAssigned(spool, current.active))
             current.tagged = spool

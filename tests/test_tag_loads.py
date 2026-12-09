@@ -699,3 +699,28 @@ async def test_x18_a_tag_takes_a_spool_whose_print_changed_filament_elsewhere(tm
     assert f"{B}: filament was unloaded, then this spool was moved out" in flag
     assert "at once" not in flag  # Not active in both tools.
     await bridge.aclose()
+
+
+async def test_s16_the_old_spools_tag_beats_a_spool_staged_since_the_unload(tmp_path):
+    """Spool 21 moved in beside spool 20 in Spoolman and spool 20 loaded from its tag, both
+    since the poll that saw the unload: spool 20 stays, its swap is confirmed, and spool
+    21 gives way."""
+    bridge, fake, station = make(tmp_path, [with_uuid(spool(20), U20), spool(21, SHELF)])
+    await bridge.poll()
+    unload(station)
+    await bridge.poll()
+    fake.spools[21]["location"] = LOC
+    load(station, U20)
+    await bridge.poll()
+    assert [r["event"] for r in events(tmp_path) if r["event"].startswith("tag_")] == [
+        "tag_kept",
+        "tag_confirmed",
+    ]
+    assert fake.spools[20]["location"] == LOC
+    assert fake.spools[21]["location"] is None
+    await bridge.poll()
+    st = bridge.printers[0].tools[0]
+    assert (st.active, st.assigned, st.evict, st.swap) == (20, 20, (), None)
+    assert 21 not in fake.used
+    assert fake.flag(20) is None and fake.flag(21) is None
+    await bridge.aclose()

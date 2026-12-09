@@ -81,6 +81,9 @@ class EventKind(StrEnum):
     TAG_CONFIRMED = "tag_confirmed"
     # A fresh tag load showed a spool that isn't the tool's: the bridge takes it (D10).
     TAG_ASSIGNED = "tag_assigned"
+    # A fresh tag load of the active spool, still in the location, over a spool staged
+    # since the unload, which gives way.
+    TAG_KEPT = "tag_kept"
     # The spool a fresh tag load showed is in the location, and taken as a claim.
     TAG_CLAIMED = "tag_claimed"
     # A fresh tag load whose UUID no spool in Spoolman has.
@@ -538,10 +541,30 @@ class TagAssigned(Event, kind=EventKind.TAG_ASSIGNED):
 
     @property
     def message(self) -> str:
+        if self.active == self.spool:
+            # The active spool, moved out of the location in Spoolman since the unload.
+            return (
+                f"the tag loaded is spool {self.spool}'s, which was moved out of this "
+                "location since the unload: moving it back in and taking it as the spool "
+                "loaded"
+            )
         instead = "" if self.active is None else f" in place of spool {self.active}"
         return (
             f"the tag loaded is spool {self.spool}'s: moving it into this location and "
             f"taking it as the spool loaded{instead}"
+        )
+
+
+@dataclass(frozen=True)
+class TagKept(Event, kind=EventKind.TAG_KEPT):
+    spool: int  # The active spool, whose tag was loaded.
+    staged: int  # The spool moved into the location since the unload, which gives way.
+
+    @property
+    def message(self) -> str:
+        return (
+            f"the tag loaded is spool {self.spool}'s, which is still in this location: "
+            f"keeping it as the spool loaded, and moving spool {self.staged} out"
         )
 
 
