@@ -634,3 +634,68 @@ async def test_a_tool_the_printer_stops_reporting_is_a_blind_spell(tmp_path):
     assert events(tmp_path, "tag_confirmed") == []
     assert "unloaded with no Spoolman change" in fake.flag(20)
     await bridge.aclose()
+
+
+async def test_s15_a_tag_overrides_a_move_out_since_the_unload(tmp_path):
+    """Spool 20 moved to the shelf in Spoolman and loaded from its tag, both since the
+    poll that saw the unload: the tag wins, and spool 20 goes back in."""
+    bridge, fake, station = make(tmp_path, [with_uuid(spool(20), U20)])
+    await bridge.poll()
+    unload(station)
+    await bridge.poll()
+    fake.spools[20]["location"] = SHELF
+    load(station, U20)
+    await bridge.poll()
+    assert [r["spool"] for r in events(tmp_path, "tag_assigned")] == [20]
+    assert fake.spools[20]["location"] == LOC
+    await bridge.poll()
+    st = bridge.printers[0].tools[0]
+    assert (st.active, st.swap, st.tagged) == (20, None, None)
+    assert fake.used[20][-1] == 50.0  # The load, held while nothing was active.
+    await bridge.aclose()
+
+
+async def test_s16_a_tag_overrides_a_spool_moved_in_since_the_unload(tmp_path):
+    """Spool 20 swapped for spool 21 in Spoolman and loaded from its tag, both since the
+    poll that saw the unload: spool 21 gives way, and spool 20 goes back in."""
+    bridge, fake, station = make(tmp_path, [with_uuid(spool(20), U20), spool(21, SHELF)])
+    await bridge.poll()
+    unload(station)
+    await bridge.poll()
+    fake.spools[20]["location"], fake.spools[21]["location"] = SHELF, LOC
+    load(station, U20)
+    await bridge.poll()
+    assert fake.spools[20]["location"] == LOC
+    await bridge.poll()
+    st = bridge.printers[0].tools[0]
+    assert (st.active, st.evict, st.tagged) == (20, (), None)
+    assert fake.spools[21]["location"] is None
+    assert sum(fake.used.get(21, [])) == 0  # Its charge moved to spool 20.
+    assert [r["spool"] for r in events(tmp_path, "tag_claimed")] == [20]
+    await bridge.aclose()
+
+
+async def test_x18_a_tag_takes_a_spool_whose_print_changed_filament_elsewhere(tmp_path):
+    """b's print changes filament and the old spool 20 is carried to a and loaded from its
+    tag: 20 moves to a, and b's open swap takes the S3 path, holding its usage."""
+    bridge, fake, printers = await two(tmp_path, [spool(19, A), with_uuid(spool(20, B), U20)])
+    a, b = printers["a"], printers["b"]
+    start_job(b)
+    await bridge.poll()
+    b.tick_until(lambda: b.printer.job.phase is JobPhase.PRINTING)
+    b.printer.runout(0)
+    b.tick_until(lambda: b.tool.process is None)
+    unload(a)
+    await bridge.poll()
+    assert bridge.printers[1].tools[0].swap is not None
+    load(a, U20)
+    await bridge.poll()
+    assert fake.spools[20]["location"] == A
+    await bridge.poll()
+    tools = {p.name: p.tools[0] for p in bridge.printers}
+    assert (tools["a"].active, tools["b"].active) == (20, None)
+    assert tools["b"].swap is not None
+    flag = fake.flag(20)
+    assert f"{B}: filament was unloaded, then this spool was moved out" in flag
+    assert "at once" not in flag  # Not active in both tools.
+    await bridge.aclose()

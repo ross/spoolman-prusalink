@@ -2348,6 +2348,33 @@ def test_the_old_spools_tag_after_it_left_the_location_moves_it_back_unconfirmed
     assert res.state.swap is not None and res.state.tagged == 7
 
 
+def test_the_old_spools_tag_overrides_its_move_out_at_the_same_poll():
+    # Spool 7 moved out in Spoolman and loaded from its tag, both since the last poll:
+    # the tag wins, so spool 7 is to go back in and be taken as loaded.
+    owner = TagOwner(U7, (7,))
+    res = account(unloaded_7(), BOOT, r(150, tag(U7), 1, 120), loc(), None, is_7, tag=owner)
+    assert res.events[0] == ev.TagAssigned(7, 7)
+    assert EventKind.TAG_CONFIRMED not in kinds_of(res)
+    assert (res.state.active, res.state.tagged) == (None, 7)
+    # Spool 7 back in the location: taken as loaded, with the usage held since.
+    res = account(res.state, BOOT, r(160, tag(U7), 1, 120), loc(7), None, is_7, tag=owner)
+    assert res.events[0] == ev.TagClaimed(7, None, None, (), "unload")
+    assert (res.state.active, res.state.tagged, res.state.swap) == (7, None, None)
+    assert sum(c.mm for c in res.charges if c.spool_id == 7) == 40
+
+
+def test_the_old_spools_tag_overrides_a_spool_moved_in_at_the_same_poll():
+    # Spool 7 swapped for spool 8 in Spoolman and loaded from its tag, both since the
+    # last poll: spool 8 confirms the swap, then gives way to the tag's spool (S16).
+    owner = TagOwner(U7, (7,))
+    res = account(unloaded_7(), BOOT, r(150, tag(U7), 1, 120), loc(8), None, is_7, tag=owner)
+    assert kinds_of(res)[0] == EventKind.TAG_ASSIGNED
+    assert (res.state.active, res.state.tagged) == (8, 7)
+    res = account(res.state, BOOT, r(160, tag(U7), 1, 120), loc(7, 8), None, is_7, tag=owner)
+    assert ev.TagClaimed(7, 8, None, ((8, 30),), "unload") in res.events
+    assert (res.state.active, res.state.evict, res.state.tagged) == (7, (8,), None)
+
+
 def test_a_tag_after_an_unload_with_a_job_showing_confirms_nothing():
     # A runout in the preheat before any poll saw the job, the reload keeping spool 7's
     # tag (F8), then the job cancelled before its first extrusion: no confirmation.

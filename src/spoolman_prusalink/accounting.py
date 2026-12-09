@@ -876,9 +876,12 @@ class _Poll:
             # conflict (Q10), as for a tag that isn't fresh.
             if not self.certain():
                 self.event(TagUnknown(tag.uuid))
-        elif tag.spools[0] != current.active:
+        elif tag.spools[0] != current.active or tag.spools[0] != current.assigned:
             # Wherever the spool is, even active in a print on another printer: the tag
             # is definitive, and the spool goes to the tool whose reader saw it (X18).
+            # The active spool's own tag counts as its own only while the spool is still
+            # in the location: a move out in Spoolman since the unload gives way to the
+            # tag, which moves the spool back in (S15).
             spool = tag.spools[0]
             self.event(TagAssigned(spool, current.active))
             current.tagged = spool
