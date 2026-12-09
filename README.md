@@ -216,9 +216,10 @@ next print starts, and the usage since the unload moves to it. If a print
 starts first, the bridge assumes you reloaded the same spool, for example
 after clearing a jam. It charges that spool provisionally and flags it with
 the amount. The next unload keeps the usage there. If a different spool was
-loaded, claim it (see [Claims](#claims)). On a printer with a tag reader, a
-load from a spool's NFC tag settles the swap by itself (see [Loading a tagged
-spool](#loading-a-tagged-spool)).
+loaded, claim it (see [Claims](#claims)). On a printer with a tag reader,
+after an unload outside a print, a load from a spool's NFC tag settles the
+swap by itself (see [Loading a tagged spool](#loading-a-tagged-spool)). A
+reload after a jam or a runout in a print never does.
 
 A print starts at its first extrusion, not when its job appears: once a
 tool's counter has risen more than 23 mm since the bridge first saw the job,
@@ -351,16 +352,26 @@ poll. What it does depends on whose the tag is:
   another tool's location. At the next poll it takes the spool as loaded,
   as a claim does: the usage since the unload moves to it, and the spool
   that was there, a staged spool included, is moved out of the location.
+  A tag is definitive: the spool moves even from a print running on
+  another printer. That printer keeps charging the spool until its next
+  unload, and the spool is flagged as active in both tools. That means
+  two tags carry one UUID, or you carried the old spool there after a
+  filament change during the print.
   The tool the spool came from sees it leave, as when you move a spool in
   Spoolman. You don't need to move the spool first.
-- **No spool in Spoolman.** The bridge charges as before, and logs that you
-  can import the tag's spool, or attach the tag to its spool, at the
-  [tag station](#tag-station).
+- **No spool in Spoolman.** If the spool in the location is certainly the
+  one loaded, with no unconfirmed swap open, the spool takes the tag's UUID
+  and nothing is logged. Otherwise the bridge charges as before, and logs
+  that you can import the tag's spool, or attach the tag to its spool, at
+  the [tag station](#tag-station).
 
 The bridge doesn't act on a tag, and charges as before, after these:
 
-- A runout or filament change during a print. The reload keeps the old
-  spool's tag data, whatever was loaded.
+- A runout or filament change during a print, or any unload while a print
+  job shows. The reload keeps the old spool's tag data, whatever was
+  loaded. A runout, its reload and a cancel that all happen between two
+  polls look like an unload outside a print, though: the old spool's tag
+  then confirms or assigns that spool.
 - A restart of the bridge, a poll that couldn't read the printer or
   Spoolman, or a reboot of the printer, between the unload and the load.
 - A menu load, or the bridge's own write, since the unload.
@@ -374,9 +385,6 @@ next unload or a claim:
   it at the tag station.
 - Two or more spools have the tag's UUID. Each of them is flagged. Give each
   spool its own UUID, or rewrite the tag, then unload and load again.
-- A print running on another printer is charging the tag's spool. The spool
-  can't be in both, so two tags may carry the same UUID. The spool is
-  flagged with both tools' locations.
 
 If the bridge can't move the spool, it logs the error once and tries again
 at each poll. Before each try it reads the spool again, and it doesn't move
@@ -450,8 +458,8 @@ The flags are:
 - Usage held because the active spool was deleted, on the spool staged in
   the location, until it becomes active at the next unload or print start.
 - An archived spool that's still loaded, until the next unload.
-- A tag load the bridge won't act on: an archived spool's, one two spools
-  share, or one a print on another printer charges (see [Loading a tagged
+- A tag load the bridge won't act on: an archived spool's, or one two
+  spools share (see [Loading a tagged
   spool](#loading-a-tagged-spool)). It lasts until the next unload or a
   claim.
 - With `flag_drift = true`, a mismatch between the printer's filament and the
