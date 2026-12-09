@@ -6,6 +6,7 @@ These sit below `model`, so a module that `model` imports can build them too.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -245,6 +246,44 @@ MK3_5_EXTRUDER = Extruder((266, 280), Lengths(4, 8, 105, 30, 50, 21), MK3_5_RAMM
 MINI_EXTRUDER = Extruder((325, 325), Lengths(4, 8, 400, 40, 320, 50), MINI_RAMMING)
 
 
+# What the firmware takes for a tag with no density or diameter (`data_utils.cpp:55-56`).
+DEFAULT_DENSITY = 1.24  # g/cm3
+FILAMENT_DIAMETER = 1.75  # mm
+
+
+@dataclass(frozen=True)
+class TagAmounts:
+    """The amounts a tag load's tag holds, which PrusaLink reports as the tool's `tag`.
+
+    The type's write assigns the tag to the tool. The firmware's usage tracker notices on a
+    later server cycle, reads the amounts, and reports the remaining weight less what the
+    tool has counted since, at the tag's grams per millimeter (`FilamentUsageTracker::step`,
+    `filament_report` and `tool_init_async`, `src/feature/openprinttag/
+    filament_usage_tracker/filament_usage_tracker.cpp:53-68, 125-152, 237-264`). Without a
+    full length on the tag, the grams per millimeter come from its density, 1.24 g/cm3 when
+    it has none, and a 1.75 mm diameter (`AmountsInfo`, `data_utils.cpp:50-74`); a tag's
+    full length isn't modeled. The cycle the tracker notices on is a matter of timing; the
+    simulator takes it after the purge, which the printer's readings fit (F4). `since` is
+    the counter then, None until the load's TAG step, and nothing is reported until then.
+    """
+
+    full_weight: float
+    remaining_weight: float
+    density: float = DEFAULT_DENSITY
+    full_weight_is_nominal: bool = False
+    since: float | None = None
+
+    @property
+    def grams_per_mm(self) -> float:
+        return self.density * FILAMENT_DIAMETER**2 * math.pi / 4 / 1000
+
+    def remaining(self, extruded: float) -> float:
+        """The remaining weight the firmware reports once the tool has counted `extruded`."""
+        assert self.since is not None, "only amounts the tracker has read count down"
+        used = int(extruded) - int(self.since)
+        return max(0.0, self.remaining_weight - used * self.grams_per_mm)
+
+
 @dataclass
 class Material:
     name: str
@@ -262,6 +301,9 @@ class Material:
     # reloads keep them.
     material_uuid: str | None = None
     package_uuid: str | None = None
+    # The tag's amounts, for a tag load whose tag holds all three; kept and dropped as the
+    # UUIDs are, since the firmware keeps the tag's link in the type's parameters.
+    tag: TagAmounts | None = None
 
     def temperatures(self) -> tuple[int, int, int]:
         """Return the nozzle, preheat and bed temperatures the printer reports."""
@@ -293,6 +335,7 @@ TYPE_STEP = "TYPE"  # writes the type
 AUTO_RETRACT_STEP = "AUTO_RETRACT"  # auto-retracts unless the firmware would skip it
 DERETRACT_STEP = "DERETRACT"  # what a ramming sequence starting with a feed does first
 RETRACTED_STEP = "RETRACTED"  # stores `mm` as the auto-retracted distance
+TAG_STEP = "TAG"  # the usage tracker reads the stored type's tag amounts, if it has any
 # An MMU's slot switch: SELECT makes the process's tool the selected slot, with its filament
 # in the extruder, as the end of a tool change does; DESELECT leaves no slot selected and
 # the extruder empty, as the end of an MMU unload does (`mmu2_mk4.cpp:674, 869-871`).
@@ -300,13 +343,27 @@ SELECT_STEP = "SELECT"
 DESELECT_STEP = "DESELECT"
 # Steps that move no filament for `mm` seconds. INSERT waits for the filament to reach the
 # sensor, which reads none until it ends; ASK waits at a question with the filament in; PARK
-# moves the head to where the load purges.
+# moves the head to where the load purges; HEAT waits for the nozzle to reach the type's
+# temperature, which a tag load reads only once the filament is in.
 INSERT_STEP = "INSERT"
 ASK_STEP = "ASK"
 PARK_STEP = "PARK"
-WAITS = frozenset({INSERT_STEP, ASK_STEP, PARK_STEP})
+HEAT_STEP = "HEAT"
+WAITS = frozenset({INSERT_STEP, ASK_STEP, PARK_STEP, HEAT_STEP})
+# A tag load's assisted insertion: the gears turn while the user pushes the filament from
+# the side sensor to the extruder's, which reads none until it's over.
+ASSIST_STEP = "ASSIST"
+UNSENSED = frozenset({INSERT_STEP, ASSIST_STEP})
 MARKERS = frozenset(
-    {TYPE_STEP, AUTO_RETRACT_STEP, DERETRACT_STEP, RETRACTED_STEP, SELECT_STEP, DESELECT_STEP}
+    {
+        TYPE_STEP,
+        AUTO_RETRACT_STEP,
+        DERETRACT_STEP,
+        RETRACTED_STEP,
+        TAG_STEP,
+        SELECT_STEP,
+        DESELECT_STEP,
+    }
 )
 
 
@@ -314,7 +371,7 @@ MARKERS = frozenset(
 class LoadStep:
     """One step of a load or unload: a signed E move in commanded mm, or a marker."""
 
-    # A move's phase is SLOW, FAST, PURGE, PRIME, RETRACT, RAM or UNLOAD, or on an MMU FEED,
+    # A move's phase is ASSIST, SLOW, FAST, PURGE, PRIME, RETRACT, RAM or UNLOAD, or on an MMU FEED,
     # the firmware's tool-change feed, or LOAD, its load to the nozzle; a marker's is one of
     # MARKERS, and a wait's one of WAITS.
     phase: str

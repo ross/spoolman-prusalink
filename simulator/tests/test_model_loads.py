@@ -457,3 +457,67 @@ def test_the_jobs_timer_is_paused_through_a_changes_return():
     sim.advance(5)
     assert p.job.phase is JobPhase.RETURN
     assert p.job.time_printing == before
+
+
+def phases(sim, p, seconds: float) -> list[tuple[str, bool, float]]:
+    """Tick tool 0's load in small steps; return each phase it shows, with whether the
+    sensor read filament and what the tool had counted when the phase began."""
+    t, seen = p.tools[0], []
+    base = t.extruded
+    for _ in range(round(seconds / 0.1)):
+        if t.process is not None and (not seen or seen[-1][0] != t.process.phase):
+            seen.append((t.process.phase, p.filament_present(t), t.extruded - base))
+        sim.tick(0.1)
+    assert t.process is None
+    return seen
+
+
+def test_a_tag_load_autoloads_with_no_continue():
+    """The traced tag load: the gears turn while the filament goes in, the slow feed counts
+    what they turned past the gap, then the wait for the tag's temperature, then a menu
+    load's fast feed and purge, with no Continue and no park before the purge."""
+    sim, p = unloaded(
+        "8.1.0",
+        insert_seconds=2,
+        assist_mm=12,
+        heat_seconds=5,
+        continue_seconds=60,
+        purge_park_seconds=60,
+        color_seconds=1,
+    )
+    p.pull(0)  # the menu unload left the filament in the sensor
+    base = p.tools[0].extruded
+    p.load(0, source="tag", name="PETG")
+    seen = phases(sim, p, 60)
+    names = [name for name, _present, _counted in seen]
+    assert names[:6] == ["INSERT", "ASSIST", "SLOW", "HEAT", "FAST", "PURGE"]
+    assert "PARK" not in names and names.count("ASK") == 1  # the color question only
+    by_phase = {name: (present, counted) for name, present, counted in seen[:6]}
+    assert by_phase["INSERT"] == (False, 0) and by_phase["ASSIST"] == (False, 0)
+    assert by_phase["SLOW"] == (True, 0)
+    assert by_phase["HEAT"] == (True, pytest.approx(12 * 0.95))
+    assert by_phase["FAST"] == (True, pytest.approx(12 * 0.95))
+    assert by_phase["PURGE"] == (True, pytest.approx((12 + 20) * 0.95))
+    # 11, 19, 38 for the 40 mm purge, and the auto-retract's 22.
+    counted = p.tools[0].extruded - base
+    assert counted == pytest.approx((12 + 20 + 40 + NEXTRUDER_AUTO_RETRACT) * 0.95)
+
+
+def test_a_tag_load_from_the_extruder_sensor_counts_as_a_menu_load():
+    """With no assisted insertion, as when the filament goes straight into the extruder's
+    sensor, the autoload counts what a menu load counts."""
+    sim, p = unloaded("8.1.0")
+    base = p.tools[0].extruded
+    p.load(0, source="tag", name="PETG")
+    sim.advance(100)
+    before, after, *_ = FULL_GAP["8.1.0"]
+    assert p.tools[0].extruded - base == pytest.approx(before + after)
+
+
+def test_the_previews_tag_load_takes_a_menu_loads_steps():
+    sim, p = make("8.1.0", [SimTool(0)], insert_seconds=1, continue_seconds=1, assist_mm=12)
+    p.start_print(PrintSpec([Segment(0, 100)]))
+    sim.advance(2)
+    p.tap_through()  # the preview's load
+    p.load(0, source="tag", name="PETG")
+    assert [s.phase for s in p.tools[0].process.steps[:3]] == ["INSERT", "ASK", "SLOW"]

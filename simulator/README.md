@@ -197,6 +197,23 @@ that trace. The points that matter for the bridge, in short:
   until then, `continue_seconds` at the sensor, `purge_park_seconds` for the
   head's move to the purge, and `color_seconds` at the color question after
   the purge.
+- A tag load outside a job is the autoload that pushing the filament into
+  the side sensor starts with the tag on the reader (F4). The gears turn
+  `assist_mm` while the filament reaches the extruder's sensor, which reads
+  none until then; the slow feed then counts whatever of that went past the
+  gap. Then the load waits `heat_seconds` while the nozzle heats to the
+  tag's temperature, with no Continue, and goes on as a menu load with no
+  move to the purge. Both settings default to 0, which counts as a menu
+  load. The traced load turned about 12 mm, so it counted 11 mm more than a
+  menu load. The preview's tag load takes a menu load's steps.
+- A tag load reports the UUIDs the firmware derives from the tag's brand and
+  material names: `material_uuid` from `brand`, which defaults to
+  `Generic`, and `material_name`, which defaults to the load's name;
+  `package_uuid` only with a `gtin`. With `full_weight` and
+  `remaining_weight`, the tool also reports a `tag` object once the purge
+  has run, and the remaining weight drops by what the tool counts at the
+  tag's `density`, 1.24 g/cm³ by default. The bridge's write drops it with
+  the UUIDs.
 - An auto-retract runs the model's `auto_retract` ramming sequence and stores
   how far it left the filament retracted: 55 mm on a Nextruder, 8 mm on INDX.
   It runs at the end of an idle load, after the INDX cleaner purge, and at a
