@@ -175,11 +175,6 @@ MESSAGES = [
         "the tag loaded has instance UUID u-1, which archived spool 9 has; not "
         "unarchiving, moving or charging it",
     ),
-    (
-        ev.TagInUse("u-1", 9, "Other"),
-        "the tag loaded is spool 9's, but a print in Other is charging spool 9; two tags "
-        "may have instance UUID u-1, so not moving it",
-    ),
 ]
 
 

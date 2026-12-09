@@ -20,7 +20,7 @@ it only for a fresh tag load (`ToolState.fresh`).
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from enum import Enum
 
@@ -72,30 +72,19 @@ class TagOwner:
     uuid: str  # In lowercase.
     spools: tuple[int, ...] = ()  # The ones that aren't archived.
     archived: tuple[int, ...] = ()
-    # Each of `spools` that a print running in another tool is charging, with that
-    # tool's location.
-    busy: tuple[tuple[int, str], ...] = ()
 
 
-def owner(
-    uuid: str,
-    spools: Iterable[Spool],
-    archived: Iterable[Spool],
-    busy: Mapping[int, str],
-) -> TagOwner:
+def owner(uuid: str, spools: Iterable[Spool], archived: Iterable[Spool]) -> TagOwner:
     """Return the spools that have `uuid`, the instance UUID of a tag a tool shows.
 
     `spools` is Spoolman's list, which leaves out the archived spools, and `archived` the
-    archived spools that have the tag's UUID, which the caller looked up. `busy` is where
-    a print running in another tool charges each spool, by spool.
+    archived spools that have the tag's UUID, which the caller looked up.
     """
     uuid = uuid.lower()
-    have = tuple(s.id for s in spools if (s.instance_uuid or "").lower() == uuid)
     return TagOwner(
         uuid,
-        have,
+        tuple(s.id for s in spools if (s.instance_uuid or "").lower() == uuid),
         tuple(s.id for s in archived if (s.instance_uuid or "").lower() == uuid),
-        tuple((i, busy[i]) for i in have if i in busy),
     )
 
 

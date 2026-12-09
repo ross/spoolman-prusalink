@@ -20,7 +20,6 @@ from .events import (
     EventKind,
     StagedAtPrint,
     StagedAtReboot,
-    TagArchived,
     TagRefusal,
     TagShared,
 )
@@ -360,16 +359,10 @@ class TagRefused(Condition, name="tag_refused"):
                 f"spool its own '{UUID_FIELD_NAME}', or rewrite the tag at the tag station, "
                 "then unload and load again."
             )
-        if isinstance(ev, TagArchived):
-            return (
-                f"this spool is archived, but the tag loaded has its instance UUID, "
-                f"{ev.uuid}. If the spool is in use again, unarchive it, then unload and "
-                "load again. If the tag was reused, rewrite it at the tag station."
-            )
         return (
-            f"the tag loaded has this spool's instance UUID, {ev.uuid}, but a print in "
-            f"{ev.where} is charging this spool, so the bridge doesn't move it. If two tags "
-            "carry the UUID, rewrite one at the tag station."
+            f"this spool is archived, but the tag loaded has its instance UUID, "
+            f"{ev.uuid}. If the spool is in use again, unarchive it, then unload and "
+            "load again. If the tag was reused, rewrite it at the tag station."
         )
 
 

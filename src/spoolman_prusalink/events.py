@@ -88,7 +88,6 @@ class EventKind(StrEnum):
     # Fresh tag loads the bridge won't act on. Each is kept on the tool and flagged.
     TAG_SHARED = "tag_shared", Report.WARNING
     TAG_ARCHIVED = "tag_archived", Report.WARNING
-    TAG_IN_USE = "tag_in_use", Report.WARNING
 
 
 # Usage moved from other spools by a claim or a correction: (spool, mm) pairs.
@@ -585,20 +584,5 @@ class TagArchived(Event, kind=EventKind.TAG_ARCHIVED):
         )
 
 
-@dataclass(frozen=True)
-class TagInUse(Event, kind=EventKind.TAG_IN_USE):
-    uuid: str
-    spool: int
-    where: str  # The other tool's location, where a print is charging the spool.
-
-    @property
-    def message(self) -> str:
-        return (
-            f"the tag loaded is spool {self.spool}'s, but a print in {self.where} is "
-            f"charging spool {self.spool}; two tags may have instance UUID {self.uuid}, "
-            "so not moving it"
-        )
-
-
 # A fresh tag load the bridge won't act on, kept on the tool until the next unload.
-TagRefusal = TagShared | TagArchived | TagInUse
+TagRefusal = TagShared | TagArchived

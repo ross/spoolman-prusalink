@@ -42,7 +42,6 @@ from spoolman_prusalink.events import (
     StagedAtPrint,
     StagedAtReboot,
     TagArchived,
-    TagInUse,
     TagShared,
 )
 from spoolman_prusalink.models import Spool
@@ -163,13 +162,6 @@ KINDS = [
         f"this spool is archived, but the tag loaded has its instance UUID, {TAG}. If the "
         "spool is in use again, unarchive it, then unload and load again. If the tag was "
         "reused, rewrite it at the tag station.",
-    ),
-    (
-        TagRefused(7, TagInUse(TAG, 7, "Other")),
-        None,
-        f"the tag loaded has this spool's instance UUID, {TAG}, but a print in Other is "
-        "charging this spool, so the bridge doesn't move it. If two tags carry the UUID, "
-        "rewrite one at the tag station.",
     ),
     (
         PrinterUnwritable(7, "MINI isn't supported", level=W),

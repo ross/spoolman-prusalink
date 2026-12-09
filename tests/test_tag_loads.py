@@ -5,6 +5,7 @@ Rows S15 to S19, X17 and X18 in docs/scenarios.md. The accounting's own tests ar
 """
 
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -14,6 +15,7 @@ from harness import (
     end_job,
     fill,
     ledger,
+    levels,
     make,
     menu,
     restart,
@@ -22,6 +24,7 @@ from harness import (
     two_printers,
 )
 
+from simulator.model import JobPhase, PrintSpec, Segment
 from spoolman_prusalink.accounting import ToolState
 
 U20 = "20202020-0000-4000-8000-000000000020"
@@ -316,6 +319,27 @@ async def test_s15_a_failed_lookup_waits_and_is_logged_once(tmp_path, caplog):
     await bridge.aclose()
 
 
+async def test_s15_a_failing_lookup_no_longer_needed_ends_its_warning(tmp_path, caplog):
+    caplog.set_level("INFO")
+    bridge, fake, station = make(tmp_path, [spool(20), with_uuid(spool(21, SHELF), U21)])
+    await bridge.poll()
+    unload(station)
+    await bridge.poll()
+    load(station, U21)
+    fake.fail_archived = 500
+    await bridge.poll()
+    unload(station)  # The load isn't fresh any more, while the lookup still fails.
+    await bridge.poll()
+    await bridge.poll()
+    assert levels(caplog, "no longer needs the loaded tag's spools looked up") == ["INFO"]
+    # A new outage on the next tag load is a new problem, logged as one.
+    load(station, U21)
+    await bridge.poll()
+    failing = "can't look up the spools with the loaded tag's UUID"
+    assert levels(caplog, failing) == ["WARNING", "WARNING"]
+    await bridge.aclose()
+
+
 async def test_s15_a_failed_move_is_logged_once_and_retried(tmp_path, caplog):
     caplog.set_level("INFO")
     bridge, fake, station = make(tmp_path, [spool(20), with_uuid(spool(21, SHELF), U21)])
@@ -381,7 +405,9 @@ async def test_x17_a_tag_takes_its_spool_from_another_printer(tmp_path):
     await bridge.aclose()
 
 
-async def test_x18_a_tag_of_a_spool_in_a_running_print_elsewhere_is_refused(tmp_path):
+async def test_x18_a_tag_takes_its_spool_from_a_running_print_elsewhere(tmp_path):
+    """The tag is definitive: spool 20 moves to a, whose reader saw it, while b's print
+    keeps charging it with nothing assigned, and it's flagged as active in both tools."""
     bridge, fake, printers = await two(tmp_path, [spool(19, A), with_uuid(spool(20, B), U20)])
     a, b = printers["a"], printers["b"]
     start_job(b)
@@ -390,11 +416,13 @@ async def test_x18_a_tag_of_a_spool_in_a_running_print_elsewhere_is_refused(tmp_
     await bridge.poll()
     load(a, U20)
     await bridge.poll()
-    assert fake.spools[20]["location"] == B
-    flag = fake.flag(20)
-    assert f"{A}: the tag loaded has this spool's instance UUID" in flag
-    assert f"a print in {B} is charging this spool" in flag
-    assert [r["where"] for r in events(tmp_path, "tag_in_use")] == [B]
+    assert fake.spools[20]["location"] == A
+    b.tool.extruded += 40
+    await bridge.poll()
+    tools = {p.name: p.tools[0] for p in bridge.printers}
+    assert (tools["a"].active, tools["b"].active, tools["b"].assigned) == (20, 20, None)
+    assert fake.used[20][-1] == 40.0  # b's print, still charged to spool 20 (S10).
+    assert f"active in {A} and {B} at once" in fake.flag(20)
     await bridge.aclose()
 
 
@@ -531,4 +559,78 @@ async def test_s15_a_tagged_spool_waits_while_the_location_is_ambiguous(tmp_path
         fake.spools[i]["location"] = SHELF
     await bridge.poll()
     assert bridge.printers[0].tools[0].active == 21
+    await bridge.aclose()
+
+
+async def test_p2_a_runout_before_any_poll_saw_the_job_confirms_nothing(tmp_path):
+    """A runout in the preheat that no poll saw the job before, the reload keeping the
+    spool's tag (F8), and a cancel before the first extrusion: the unload had a job
+    showing, so the tag load isn't fresh and confirms nothing."""
+    bridge, fake, station = make(tmp_path, [with_uuid(spool(20), U20)])
+    fill(station.tool, tagged(U20))
+    await bridge.poll()
+    printer = station.printer
+    station.begin_print(PrintSpec([Segment(0, 100)], duration_s=20, preheat_s=30))
+    job = printer.job
+    station.tick_until(lambda: job.phase is JobPhase.PREHEAT)
+    printer.runout(0)
+    station.tick_until(lambda: station.tool.process is None)
+    await bridge.poll()
+    assert bridge.printers[0].tools[0].swap is not None
+    printer.load(0)
+    station.tick_until(lambda: station.tool.process is None)
+    assert station.tool.material.instance_uuid == U20
+    end_job(station)
+    await bridge.poll()
+    await bridge.poll()
+    assert events(tmp_path, "tag_confirmed") == []
+    assert bridge.printers[0].tools[0].swap is not None
+    assert "unloaded with no Spoolman change" in fake.flag(20)
+    await bridge.aclose()
+
+
+async def test_x17_the_move_runs_before_the_eviction_of_the_same_spool(tmp_path):
+    """Spool 20 leaves b by an S1 swap, so b evicts it, at the poll a's tag names it: the
+    move runs first, and the eviction then finds it gone from b's location. The other way
+    round, the eviction would move it out and the move would give up on it."""
+    bridge, fake, printers = await two(
+        tmp_path, [spool(19, A), with_uuid(spool(20, B), U20), spool(21, SHELF)]
+    )
+    a, b = printers["a"], printers["b"]
+    unload(a)
+    fake.spools[21]["location"] = B  # Staged at b.
+    await bridge.poll()
+    unload(b)
+    load(a, U20)
+    await bridge.poll()
+    assert fake.spools[20]["location"] == A
+    assert bridge.printers[0].tools[0].tagged == 20
+    await bridge.poll()
+    assert bridge.printers[0].tools[0].active == 20
+    assert bridge.printers[1].tools[0].evict == ()
+    await bridge.aclose()
+
+
+async def test_a_tool_the_printer_stops_reporting_is_a_blind_spell(tmp_path):
+    """A poll whose reading leaves the tool out didn't watch it: a tag after it can't
+    confirm the swap."""
+    bridge, fake, station = make(tmp_path, [with_uuid(spool(20), U20)])
+    await bridge.poll()
+    unload(station)
+    await bridge.poll()
+    printer_bridge = bridge.printers[0]
+    client = printer_bridge.client
+    filament = client.filament
+
+    async def without_tool_0():
+        reading = await filament()
+        return replace(reading, tools={})
+
+    client.filament = without_tool_0
+    await bridge.poll()
+    client.filament = filament
+    load(station, U20)
+    await bridge.poll()
+    assert events(tmp_path, "tag_confirmed") == []
+    assert "unloaded with no Spoolman change" in fake.flag(20)
     await bridge.aclose()

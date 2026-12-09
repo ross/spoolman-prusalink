@@ -297,7 +297,7 @@ end Status.
 | X14 | `test_printers.py::test_x14_printer_renamed` | A printer renamed: its old state kept but inert, with a warning; the new name baselines. |
 | X16 | `test_printers.py::test_x16_runout_flag_clears_when_active_elsewhere` | A runout flag set on A clears when the spool becomes active in B after another spool. |
 | X17 | `test_printers.py::test_x17_tag_takes_its_spool_from_another_printer` | Unload at A, load A's tag at B: the bridge moves A to LB, and B takes it as loaded. |
-| X18 | `test_printers.py::test_x18_tag_of_a_spool_printing_elsewhere_is_refused` | B prints on E, and E's tag is loaded at A: not moved, flagged with both locations. |
+| X18 | `test_printers.py::test_x18_tag_takes_its_spool_from_a_running_print_elsewhere` | B prints on E, and E's tag is loaded at A: E moves to LA, B keeps charging it with |
 | T1 | `test_configs.py::test_t1_tool_changes_charge_each_tool_on_an_xl` | Tool change on a five-tool XL: each spool its tool's moves, and Spoolman their weight. |
 | T1 | `test_tools.py::test_t1_tool_changes_charge_each_tool` | Tool change: each tool's spool gets its own moves; the pickup purge goes to the new tool. |
 | T2 | `test_tools.py::test_t2_tool_change_is_not_an_unload` | A tool change isn't an unload: no swap opens on either tool, and nothing is flagged. |

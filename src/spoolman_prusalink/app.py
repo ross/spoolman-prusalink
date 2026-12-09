@@ -282,8 +282,6 @@ class PrinterBridge:
     _idle_since: float | None = None
     _idle_boot: int | None = None
     _read_at: float = 0.0
-    # Whether a user's print was running at the last read that answered.
-    printing: bool = field(default=False, init=False)
     # The tools accounted at the last poll, with none missed since the bridge started: a
     # tag can confirm or assign only over an unload watched this way (D15). Kept in
     # memory only, so a restart is a blind spell.
@@ -390,7 +388,6 @@ class PrinterBridge:
         if self._model_boot != reading.boot_id:
             await self._check_model(reading.boot_id)
         sync_job = status.job_id is not None and job_id is None
-        self.printing = job_id is not None and status.state in PRINTING_STATES
         return status._replace(job_id=job_id, sync_job=sync_job), reading
 
     def _note_state(self, state: str, now: float) -> None:
@@ -483,6 +480,13 @@ class PrinterBridge:
             ):
                 continue
             shown[tool] = material.instance_uuid.lower()
+        # A tool whose tag load can't be fresh any more, after an unload, a menu load or a
+        # print start, no longer needs its tag looked up.
+        for tool in list(self._tag_lookup_failing):
+            if tool not in shown:
+                del self._tag_lookup_failing[tool]
+                location = self.config.tools.get(tool, str(tool))
+                log.info("[%s] no longer needs the loaded tag's spools looked up", location)
         self._tag_archived = {u: s for u, s in self._tag_archived.items() if u in shown.values()}
         for tool, uuid in shown.items():
             if uuid in self._tag_archived:
@@ -501,9 +505,7 @@ class PrinterBridge:
                 log.info("[%s] can look up the loaded tag's spools again", location)
             self._tag_archived[uuid] = tuple(s for s in found if s.archived)
 
-    def _tag_owner(
-        self, material: Material | None, spools: list[Spool], busy: Mapping[int, str]
-    ) -> TagOwner | None:
+    def _tag_owner(self, material: Material | None, spools: list[Spool]) -> TagOwner | None:
         """Return whose the tag a tool shows is, or None if it shows no tag with an
         instance UUID or that isn't known yet (D10)."""
         if material is None or not material.from_tag or not material.instance_uuid:
@@ -511,7 +513,7 @@ class PrinterBridge:
         archived = self._tag_archived.get(material.instance_uuid.lower())
         if archived is None:
             return None  # Not looked up: a fresh tag load waits for it.
-        return tags.owner(material.instance_uuid, spools, archived, busy)
+        return tags.owner(material.instance_uuid, spools, archived)
 
     def hold_deleted(self, tool: int, spool_id: int, mm: int = 0, queued: int = 0) -> bool:
         """Hold a deleted spool's usage for the tool's next spool. Returns whether it did,
@@ -620,7 +622,6 @@ class PrinterBridge:
         spools: list[Spool],
         status: PrinterStatus,
         claims: dict[int, tuple[int, list[int]]],
-        busy: Mapping[int, str] | None = None,
     ) -> Plan:
         """Account one poll.
 
@@ -628,9 +629,7 @@ class PrinterBridge:
         caller saves in one transaction with the new counters and each tool's conditions,
         then the UUIDs to adopt and the tools to write.
 
-        `claims` is this printer's share of `Bridge._claims()`, by tool. `busy` is where a
-        print running on another printer charges each spool, by spool, which a fresh tag
-        load won't take from it.
+        `claims` is this printer's share of `Bridge._claims()`, by tool.
         """
         by_id = {s.id: s for s in spools}
         now = _now()
@@ -665,9 +664,7 @@ class PrinterBridge:
                 # `read()` hides the sync job's ID, so the bridge's own job holds.
                 printing=status.job_id is not None and status.state in PRINTING_STATES,
                 watched=tool in self._watched,
-                tag=self._tag_owner(material, spools, busy or {})
-                if self._uuid_tool(tool)
-                else None,
+                tag=self._tag_owner(material, spools) if self._uuid_tool(tool) else None,
             )
             if result.skipped:
                 self._watched.discard(tool)
@@ -1387,9 +1384,7 @@ class Bridge:
                 if any(held):
                     self._save()
                 await printer.look_up_tags(reading)
-                plan = printer.process(
-                    reading, spools, status, claims.get(printer.name, {}), self._busy(printer)
-                )
+                plan = printer.process(reading, spools, status, claims.get(printer.name, {}))
                 self._keep(plan)
                 plans[printer.name] = plan
             # An unread printer's conditions stand until it answers again.
@@ -1461,17 +1456,6 @@ class Bridge:
         # A loaded spool the list misses (archived, say) stays, so it logs no second start.
         kept = {i for i in self._negative if i in loaded and i not in listed}
         self._negative = set(negative) | kept
-
-    def _busy(self, printer: PrinterBridge) -> dict[int, str]:
-        """Return the spools that the other printers' running prints charge, by the
-        location of the tool each is active in, as the bridge's own state has them."""
-        return {
-            st.active: other.config.tools.get(tool, str(tool))
-            for other in self.printers
-            if other is not printer and other.printing
-            for tool, st in other.tools.items()
-            if st.active is not None
-        }
 
     def _active_where(self) -> dict[int, list[str]]:
         """Return the locations of the tools each spool is active in."""

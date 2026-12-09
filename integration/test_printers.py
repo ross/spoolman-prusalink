@@ -593,8 +593,9 @@ async def test_x17_tag_takes_its_spool_from_another_printer(
     assert f"{it.location}: filament was unloaded, then this spool was moved out" in (flag or "")
 
 
-async def test_x18_tag_of_a_spool_printing_elsewhere_is_refused(world: World):
-    """B prints on E, and E's tag is loaded at A: not moved, flagged with both locations."""
+async def test_x18_tag_takes_its_spool_from_a_running_print_elsewhere(world: World):
+    """B prints on E, and E's tag is loaded at A: E moves to LA, B keeps charging it with
+    nothing assigned, and E is flagged as active in both tools."""
     w = world
     it, b = w.at(IT), w.at(B)
     e = w.spools["E"]
@@ -604,14 +605,15 @@ async def test_x18_tag_of_a_spool_printing_elsewhere_is_refused(world: World):
     it.extrude(30)
     await it.unload()
     await it.swap_cycle(source="tag", name=PLA[0], color=PLA[1], uuid=w.uuids["E"])
+    await w.poll()
+    assert await w.spoolman.location(e) == it.location
+    w.advance(2.0)  # B prints on.
     records = await w.poll()
     assert b.printer.job is not None
-    assert [(r["printer"], r["where"]) for r in events(records, "tag_in_use")] == [(IT, b.location)]
-    assert await w.spoolman.location(e) == b.location
+    assert (it.state.active, b.state.active, b.state.assigned) == (e, e, None)
+    assert charged([r for r in records if r["printer"] == B], e) > 0
     flag = await w.flag("E") or ""
-    assert f"{it.location}: the tag loaded has this spool's instance UUID" in flag
-    assert f"a print in {b.location} is charging this spool" in flag
-    assert b.state.active == e
+    assert f"active in {it.location} and {b.location} at once" in flag
 
 
 async def test_x9_spoolman_unreachable(world: World, caplog: pytest.LogCaptureFixture):
