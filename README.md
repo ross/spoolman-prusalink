@@ -352,7 +352,7 @@ poll. What it does depends on whose the tag is:
   another tool's location. At the next poll it takes the spool as loaded,
   as a claim does: the usage since the unload moves to it, and the spool
   that was there, a staged spool included, is moved out of the location.
-  A tag is definitive (Ross's ruling of 2026-12-09): it also overrides a
+  A tag is definitive: it also overrides a
   move you made in Spoolman since the unload: if you moved the spool out of this tool's location,
   or another spool in, the tag's spool stays or goes back in, and every
   other spool goes out. The spool moves even from a print running on another printer:
