@@ -78,21 +78,18 @@ class TagOwner:
 
 
 def owner(
-    material: Material | None,
+    uuid: str,
     spools: Iterable[Spool],
     archived: Iterable[Spool],
     busy: Mapping[int, str],
-) -> TagOwner | None:
-    """Return the spools that have the UUID of the tag a tool shows, or None for no tag.
+) -> TagOwner:
+    """Return the spools that have `uuid`, the instance UUID of a tag a tool shows.
 
     `spools` is Spoolman's list, which leaves out the archived spools, and `archived` the
     archived spools that have the tag's UUID, which the caller looked up. `busy` is where
-    a print running in another tool charges each spool, by spool. A type that isn't a
-    tag's, such as the bridge's own write, or a tag with no instance UUID, is no tag.
+    a print running in another tool charges each spool, by spool.
     """
-    if material is None or not material.from_tag or not material.instance_uuid:
-        return None
-    uuid = material.instance_uuid.lower()
+    uuid = uuid.lower()
     have = tuple(s.id for s in spools if (s.instance_uuid or "").lower() == uuid)
     return TagOwner(
         uuid,

@@ -504,13 +504,14 @@ class PrinterBridge:
     def _tag_owner(
         self, material: Material | None, spools: list[Spool], busy: Mapping[int, str]
     ) -> TagOwner | None:
-        """Return whose the tag a tool shows is, or None if it isn't known (D10)."""
-        if material is None or not material.instance_uuid:
+        """Return whose the tag a tool shows is, or None if it shows no tag with an
+        instance UUID or that isn't known yet (D10)."""
+        if material is None or not material.from_tag or not material.instance_uuid:
             return None
         archived = self._tag_archived.get(material.instance_uuid.lower())
         if archived is None:
             return None  # Not looked up: a fresh tag load waits for it.
-        return tags.owner(material, spools, archived, busy)
+        return tags.owner(material.instance_uuid, spools, archived, busy)
 
     def hold_deleted(self, tool: int, spool_id: int, mm: int = 0, queued: int = 0) -> bool:
         """Hold a deleted spool's usage for the tool's next spool. Returns whether it did,
