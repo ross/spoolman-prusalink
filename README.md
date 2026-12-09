@@ -850,11 +850,17 @@ reads it back, and refuses a tag that isn't blank unless you pass
 - The printer counts little of a load's purge against the tag's weight,
   and the bridge charges all of it, so Spoolman's used weight runs ahead
   of the tag's by about 0.4 g a load.
+- While you push filament in for a tag load, the printer turns the
+  extruder and counts that motion before its sensor sees the filament. The
+  bridge charges it, so a slow insertion adds usage that never left the
+  spool: 254 mm, under a gram, in the one case seen.
 - A consumed weight on a tag that's negative or not finite is ignored, and
   the output says so.
 - On a printer with a tag reader, the bridge assigns a spool from its tag
   when you load it (see [Loading a tagged spool](#loading-a-tagged-spool)).
-  That's tested against the simulator, not yet on the printer.
+  That's tested against the simulator. On a Core One L, an assignment
+  from the tag of a spool on a shelf has run once, with the spool charged
+  and no flag; the other cases haven't run on the printer yet.
 - The station doesn't keep the tag's consumed weight and Spoolman's used
   weight in step. Each is copied once: from the tag by `import`, and to the
   tag by `write`. Write the tag again after you change the spool's name,

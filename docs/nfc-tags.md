@@ -21,7 +21,8 @@ station client has read the Prusament factory tag, and it has written a
 blank tag and read it back. Workstreams 1 to 4 are done, and the four
 commands of the command line have run on the station against a throwaway
 Spoolman. The printer has loaded the factory tag and two tags the station
-wrote, and workstream 5 is part done. [What has run](#what-has-run) has the
+wrote, and reported the factory tag's instance UUID as the codec derives
+it. Workstream 5 is part done. [What has run](#what-has-run) has the
 results, and [`esphome/README.md`](../esphome/README.md#status) has the
 device's status. The codec is written and tested against the
 specification's images, the firmware's, and Spoolman's decoder. The
@@ -532,7 +533,7 @@ Each workstream ends with something that works without the next one.
 | 5 | Acceptance on the printer. | Workstream 4. A tag reader fitted to the Core One L (D12). | The station's image matches a Prusa app image of the same data in every field the printer reads. The printer reports the instance UUID that the codec derived for the factory tag. A tag the station wrote goes on a spool that isn't the active one. That spool is assigned to the tool's location and then loaded. It loads on the Core One L as a tag load, the printer tracks usage on it, and the bridge charges the spool with no flag. |
 | 6 | Assigning a scanned spool to a tool. | Workstream 4. D8. For an INDX, workstream 7 of bridge-fixes.md (D11). | A scan at the station moves the spool to a tool's location, and after the next load the bridge charges that spool and writes the printer. |
 | 7 | Upstream. | Workstream 2. D9. | The issue is answered, and the local component is removed or kept. |
-| 8 | The bridge assigns a spool from its tag (D10). | D15, answered 2026-12-08. Workstream 5's reader for a live check. | Loading a tagged spool that isn't in the tool's location moves it there, with scenario rows, tests in both suites, and the README updated. Done in both suites on 2026-12-08; the live check is still to run, and its steps are "Tag loads" in [live-checks.md](live-checks.md#tag-loads). |
+| 8 | The bridge assigns a spool from its tag (D10). | D15, answered 2026-12-08. Workstream 5's reader for a live check. | Loading a tagged spool that isn't in the tool's location moves it there, with scenario rows, tests in both suites, and the README updated. Done in both suites on 2026-12-08; of the live check, check 1 passed on 2026-12-09 and the rest are still to run, and its steps are "Tag loads" in [live-checks.md](live-checks.md#tag-loads). |
 | 9 | The bridge drives the station (D1). | Workstreams 2, 3, and 4. D19, D20. | With a station configured, the bridge writes a blank tag at the station for the spool that Spoolman's fields name, with scenario rows, tests in both suites, and the README and `AGENTS.md` updated. The two libraries are packaged as D20 says. With no station configured, the bridge behaves as it does today. |
 
 Workstream 5 and workstream 8's live check must finish before the INDX
@@ -722,6 +723,19 @@ base when it notices the tag's assignment, which comes after the load's
 purge is counted, and counts from there. F4 in
 [printer-behaviors.md](printer-behaviors.md) has the citations.
 
+A slow insertion at a tag load is charged though no filament moved. While
+the filament is pushed in, the printer turns the extruder, and the tool
+counts that motion while it reports no filament. On 2026-12-09 it counted
+254 mm that way, under a gram, before the extruder's sensor read the
+filament. The bridge holds that count until filament is reported, then
+charges it to the spool loaded. F49 in
+[printer-behaviors.md](printer-behaviors.md) has the numbers and the
+source. Ross accepted this as a limit on 2026-12-09, one that could be
+resolved. Either of two changes would resolve it, and neither is planned:
+the firmware could leave the moves of the assisted insertion uncounted
+until the sensor reads filament, or the bridge could discount what a tool
+counts while `filament_present` reads `false` during a load.
+
 The same day, the printer loaded a tag whose material isn't a preset:
 
 - A spool made for the test in the deployed Spoolman, with the vendor Tag
@@ -748,9 +762,30 @@ The last load of the day, of spool 10 from its tag after a menu unload of
 the `TPETG` filament, is the trace `F4-load-tag`. F4 in
 [printer-behaviors.md](printer-behaviors.md) has what it shows.
 
-Of workstream 5's criteria, these are still open: the printer's answer
-for the factory tag, and the comparison with a Prusa app image of the
-same data.
+On 2026-12-09, live check 1 of workstream 8 loaded the Prusament spool,
+spool 23, from its factory tag again, with the bridge polling and the
+probe recording. The printer answered this for the tool:
+
+- `material`: PLA, 215, 170 and 50, the color `#393939`, the
+  `instance_uuid` `37bbcd29-f15a-5674-988a-d0bae73466cd`, the
+  `material_uuid` `1aaca54a-431f-5601-adf5-85dd018f487f`, and the
+  `package_uuid` `6e0aece2-1daf-5f2a-ba20-697968ec7d14`.
+- `tag`: `full_weight` 1074.0, `full_weight_is_nominal` `false`, and
+  `remaining_weight` 1073.9.
+
+The instance UUID is the one `scan` derived for the factory tag from the
+chip's UID, and the one Spoolman holds for spool 23. The material and
+package UUIDs are the ones derived for the brand Prusament, the material
+name PLA Prusa Galaxy Black, and the GTIN 8594173675001; the answer
+doesn't show whether the tag stores them or the printer derived them. The
+full weight equals the initial weight that `import` took from the tag on
+2026-12-06. The trace was lost before
+it was committed, and the values above are from its saved summary; F4 in
+[printer-behaviors.md](printer-behaviors.md) has the load's sequence.
+
+That meets the criterion that the printer reports the instance UUID the
+codec derived for the factory tag. Of workstream 5's criteria, the
+comparison with a Prusa app image of the same data is still open.
 
 ## Upstream
 

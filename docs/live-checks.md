@@ -111,7 +111,7 @@ other checks act at the poll that first shows the tag.
 
 | # | Row | Do | Expect | Leaves | Status |
 | --- | --- | --- | --- | --- | --- |
-| 1 | S15 | Unload A, and wait for the poll that records the unconfirmed swap. Load B from its tag. Change nothing in Spoolman. | `tag_assigned` for B in place of A, and B moves into the location. At the next poll, `tag_claimed`: B is charged from the unload, and A moves out. Neither spool is flagged. | B loaded and active. A out of the location. | To run |
+| 1 | S15 | Unload A, and wait for the poll that records the unconfirmed swap. Load B from its tag. Change nothing in Spoolman. | `tag_assigned` for B in place of A, and B moves into the location. At the next poll, `tag_claimed`: B is charged from the unload, and A moves out. Neither spool is flagged. | B loaded and active. A out of the location. | Passed, 2026-12-09: A spool 10, B spool 23 |
 | 2 | S17 | Archive C in Spoolman. Unload B, and wait for the poll that records the unconfirmed swap. Load C from its tag, and wait for `tag_archived`. Unload C, unarchive it, and load B from its tag. Move the usage of C's load from B to C. | `tag_archived` for C, and C is flagged as archived until its unload. Nothing unarchives, moves or charges C: B stays active, is charged for C's load, and keeps the unconfirmed-swap flag, with a drift flag beside it while C is loaded (note 1). B's own tag then gives `tag_confirmed`, which clears B's flag. | B loaded and active, with no flag. | To run |
 | 3 | S19 | Unload B, and wait for the poll that records the unconfirmed swap. Note B's instance UUID, and clear it in Spoolman. Load B from its tag, and wait for `tag_unknown`. Set B's instance UUID back. | `tag_unknown` for B's UUID. Nothing moves, and B keeps the unconfirmed-swap flag, as in S4 without a tag. | B loaded and active, with the unconfirmed-swap flag. | To run |
 | 4 | S11, S15 | Unload B, and wait for the poll that records the unconfirmed swap. Right after that line, move T and C into the tool's location in Spoolman, saving the two edits within a few seconds (note 2). Wait for the warning "location holds spools ...; skipping until it's clear which one is loaded". Load B from its tag, wait 60 s after the load ends, and move T back to no location and C back to its shelf, again within a few seconds. | While three spools are in the location the bridge skips the tool, so the tag does nothing: no `tag_confirmed`, and B keeps the unconfirmed-swap flag. Once T and C are out, the load's usage, held while the tool was skipped, is charged to B. Check 6 is the next reload that acts on a tag. | B loaded and active, with the unconfirmed-swap flag. | To run |
@@ -229,6 +229,55 @@ live results (scenarios.md). A check that fails gets an entry in
 X17 and X18 can't run here: each needs a second printer with a tag reader.
 S18 isn't run either: instance UUIDs are assumed unique, so a UUID two
 spools have is left to the suites. The suites cover all three.
+
+### The sitting of 2026-12-09
+
+The bridge ran `main` at `e535aec` on whale, and the printer ran firmware
+`9.0.0+17079.LOCAL`. Whale's settings aren't noted yet. Times are PST.
+
+The sitting's spools:
+
+- **A**: spool 10, Printed Solid Black, PETG, with a tag the station wrote.
+- **B**: spool 23, Prusament Galaxy Black, PLA, with its factory tag.
+- **C**: spool 18, PolySonic, PLA, with a tag the station wrote.
+
+Checks 3, 4, and 5 are skipped at this sitting by choice, to save load
+cycles, and are left to the suites. With check 4 skipped there's no T. Check
+11 reloads with C instead of A, so that the PLA print stays PLA: read C for A
+in check 11's row and in note 7.
+
+**Check 1.** The probe recorded it as `F4c-load-factory-tag`, which was lost
+before it was committed (F49 in printer-behaviors.md). The menu unload of A
+ran from 10:49:38 to 10:49:41, and the filament was pulled at 10:49:58. The
+load of B from its tag started at 10:52:23, the extruder's sensor read
+filament at 10:53:44, and the printer first reported B's tag at 10:56:22.
+The bridge logged:
+
+```
+10:50:07 INFO [Core One L+] 1 unload(s); 0 mm before the unload goes to spool 10
+10:50:07 WARNING [Core One L+] filament unloaded but Spoolman still assigns spool 10; if a different spool went in, move it into this tool's location before the next print starts
+10:50:07 INFO set flag on spool 10: Core One L+: filament was unloaded with no Spoolman change. If a different spool went in, move it into Core One L+ before the next print.
+10:53:08 WARNING [Core One L+] holding usage until filament is reported
+10:56:39 INFO [Core One L+] the tag loaded is spool 23's: moving it into this location and taking it as the spool loaded in place of spool 10
+10:56:39 INFO [Core One L+] CHARGE spool 10 (Printed Solid Black): +390 mm ≈ +1.17 g (extruded)
+10:56:39 WARNING [Core One L+] no longer: holding usage until filament is reported
+10:56:42 INFO [Core One L+] moved spool 23 here from 'Out': its tag was loaded
+10:57:12 INFO [Core One L+] spool 23 loaded from its tag in place of spool 10: moved 390 mm from spool 10 (usage since the last unload)
+10:57:12 INFO [Core One L+] CHARGE spool 23 (Prusament Galaxy Black): +390 mm ≈ +1.16 g (tagged usage since load)
+10:57:12 INFO [Core One L+] CHARGE spool 10 (Printed Solid Black): -390 mm ≈ -1.17 g (moved to tagged spool)
+10:57:12 INFO [Core One L+] CHARGE spool 23 (Prusament Galaxy Black): +22 mm ≈ +0.07 g (extruded)
+10:57:16 INFO [Core One L+] moved spool 10 to no location
+```
+
+Afterward Spoolman had spool 23 in Core One L+, with 2.25 g used and no
+flag, and spool 10 in no location with no flag. Spool 23's instance UUID in
+Spoolman equals the one the printer reported. The poll that logged
+`tag_assigned` charged the 390 mm since the unload to A, and `tag_claimed`
+moved them to B at the next poll, so A's net charge is 0 and B's is 412 mm.
+The bridge held usage while the tool counted with no filament reported, which
+is the load's slow insertion (F49). Its 254 mm are in the 390 mm charged to
+B, an accepted limit that
+[nfc-tags.md](nfc-tags.md#what-has-run) records.
 
 ## Rules for anything live
 
