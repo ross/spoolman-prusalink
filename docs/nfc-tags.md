@@ -20,8 +20,8 @@ Draft, 2026-12-08. The device is built and its firmware runs. The
 station client has read the Prusament factory tag, and it has written a
 blank tag and read it back. Workstreams 1 to 4 are done, and the four
 commands of the command line have run on the station against a throwaway
-Spoolman. The printer has loaded the factory tag once, which meets none
-of workstream 5's criteria yet. [What has run](#what-has-run) has the
+Spoolman. The printer has loaded the factory tag and a tag the station
+wrote, and workstream 5 is part done. [What has run](#what-has-run) has the
 results, and [`esphome/README.md`](../esphome/README.md#status) has the
 device's status. The codec is written and tested against the
 specification's images, the firmware's, and Spoolman's decoder. The
@@ -554,11 +554,10 @@ A Prusament spool with a factory tag is on hand. It's the first tag the
 device reads, the codec's real sample, and the import command's test.
 The station never writes to it.
 
-Workstream 5 also unblocks the tag traces that
-[printer-behaviors.md](printer-behaviors.md) still lacks: F4's and F24's
-tag rows. The printer's tag reader was fitted by 2026-12-08 (D12), and
-the factory spool has a tag. The traces are still to record, and they
-share workstream 5's deadline.
+[printer-behaviors.md](printer-behaviors.md) still lacks the tag traces:
+F4's and F24's tag rows. The printer's tag reader was fitted by
+2026-12-08 (D12), and two spools have tags. The traces are still to
+record, and they share workstream 5's deadline.
 
 ### What has run
 
@@ -570,8 +569,8 @@ runs an import, an attach, and a write over a fake device against
 Spoolman 0.27.1 (M13 to M15). Spoolman's decoder reads the written image
 as the spool. On 2026-12-06 all four commands ran on the station against a
 throwaway Spoolman 0.27.1. The results are below. Workstream 5 has had
-one run, a load from the factory tag, which meets none of its criteria
-yet. For workstreams 1 and 2, these
+two runs on 2026-12-08, a load from the factory tag and a load from a tag
+the station wrote, and some of its criteria are still open. For workstreams 1 and 2, these
 ran on hardware on 2026-12-05, with the fork's fix. The reads and writes went through the station client and
 `script/tag-station`:
 
@@ -624,7 +623,7 @@ station writes the last layout (D18). The image the app read is
 
 On 2026-12-08 the Core One L, with a tag reader fitted (D12), loaded the
 Prusament spool from its factory tag. This is the first run toward
-workstream 5, and it meets none of the workstream's criteria yet:
+workstream 5, and by itself it meets none of the workstream's criteria:
 
 - The spool was in Spoolman already, entered by hand, with the instance
   UUID `37bbcd29-f15a-5674-988a-d0bae73466cd`. That's the UUID `scan`
@@ -641,6 +640,68 @@ workstream 5, and it meets none of the workstream's criteria yet:
 The bridge saw the result of the load and not its sequence. Its log names
 no UUID, so the run shows that the bridge raised no UUID conflict, not what
 the printer reported. The printer's answer wasn't recorded.
+
+Later on 2026-12-08 the printer loaded a tag the station wrote, with the
+bridge polling:
+
+- `script/tag-station write 10 --overwrite`, against the deployed Spoolman
+  0.27.1, wrote spool 10 to the test tag: Printed Solid, Black, PETG, the
+  spool's own instance UUID, and a consumed weight of 591.2 g. `scan` then
+  named spool 10, and the tag's image equaled a fresh encode of the spool.
+  The Prusa app on the same Android phone read the tag.
+- The tag went on the spool. The spool was assigned to the tool's location
+  in Spoolman, and then the factory spool was unloaded and spool 10 loaded.
+  The printer took the load from the tag.
+- The bridge logged the spool as staged, then one unload and a swap from
+  the factory spool to spool 10. It held usage for one poll while the tool
+  had no filament, then charged 119 mm and 22 mm to spool 10. It moved the
+  factory spool to no location, flagged neither spool, raised no UUID
+  warning, and sent the printer no write.
+
+After the load, the printer's `GET /api/v1/filament` answered this for the
+tool:
+
+```json
+{
+  "extruded": 483,
+  "unload_count": 2,
+  "extruded_at_unload": 342,
+  "filament_present": true,
+  "material": {
+    "name": "PETG",
+    "nozzle_temperature": 230,
+    "preheat_temperature": 170,
+    "bed_temperature": 85,
+    "color": "#181818",
+    "material_uuid": "99abc1b3-c9b6-51d5-a44f-833589b5fa55",
+    "instance_uuid": "57d6a76c-e0a2-4438-bd78-41c55917125e"
+  },
+  "tag": {
+    "full_weight": 1000.0,
+    "full_weight_is_nominal": false,
+    "remaining_weight": 408.7
+  }
+}
+```
+
+Against what the station wrote:
+
+- `instance_uuid` is the tag's, which is spool 10's in Spoolman.
+- `material_uuid` is the value the codec derives from the brand name and
+  the material name. The tag stores neither UUID. There's no
+  `package_uuid`, and the tag has no GTIN.
+- The name and the three temperatures are the tag's. The tag's color is
+  `1b1b1b`, and the printer reports `#181818`, which is the rounding the
+  bridge's color comparison already allows for.
+- The full weight is the tag's actual full weight. The remaining weight is
+  0.1 g under the full weight less the tag's consumed weight.
+
+That meets these of workstream 5's criteria: a tag the station wrote loads
+on the Core One L as a tag load, with the spool assigned first, and the
+bridge charges the spool with no flag. These are still open: the printer's
+answer for the factory tag, the comparison with a Prusa app image of the
+same data, and whether the printer writes usage back to the tag over a
+print.
 
 ## Upstream
 
@@ -699,11 +760,11 @@ at the version named:
 
 These are inferred or untested:
 
-- No tag the station wrote has been loaded on a printer. The printer has
-  loaded the factory tag, once, while the bridge wasn't polling. The Prusa
-  app on one Android phone has read one test tag the station wrote, and
-  Spoolman's decoder reads the codec's images. Workstream 5
-  is the check.
+- One tag the station wrote has been loaded on one printer, once, for a
+  preset material. Whether the printer writes usage back to that tag over
+  a print isn't checked, and neither is a load on another model. The Prusa
+  app on one Android phone has read two test tags the station wrote, and
+  Spoolman's decoder reads the codec's images. Workstream 5 is the check.
 - What the printer does with a record in the long form isn't checked. The
   app answered "scan failed" to it on one phone, and the station doesn't
   write it.
