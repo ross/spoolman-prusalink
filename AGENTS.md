@@ -84,7 +84,12 @@ The decisions are in pure code, and `app.py` does the I/O around them:
   instead of formatting a string where the record is created.
 - `tags.py` decides when the bridge can trust a tag's instance UUID. A tag's instance
   UUID is the spool's identity (Q10), and the bridge never writes a tool loaded from a
-  tag (Q11).
+  tag (Q11). Its `owner()` says which spools have a tag's UUID, for `account()`'s
+  fresh tag load (Q13): a tag confirms the assigned spool's swap or names a spool for
+  `Bridge.move_tagged()` to move into the location, which re-reads the spool first, as
+  `evict()` does. `PrinterBridge` looks the archived spools with the UUID up, and keeps
+  in memory which tools it accounted at every poll, so a restart, a missed poll or a
+  reboot is a blind spell that a tag load can't act across.
 - `drift.py` compares the printer's loaded filament with the assigned spool.
 - `printer_sync.py` builds the G-code job that sets the printer's filament. PrusaLink has
   no write endpoint for filament, so the bridge uploads a small `M865` job and runs it as

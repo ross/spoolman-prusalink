@@ -216,7 +216,9 @@ next print starts, and the usage since the unload moves to it. If a print
 starts first, the bridge assumes you reloaded the same spool, for example
 after clearing a jam. It charges that spool provisionally and flags it with
 the amount. The next unload keeps the usage there. If a different spool was
-loaded, claim it (see [Claims](#claims)).
+loaded, claim it (see [Claims](#claims)). On a printer with a tag reader, a
+load from a spool's NFC tag settles the swap by itself (see [Loading a tagged
+spool](#loading-a-tagged-spool)).
 
 A print starts at its first extrusion, not when its job appears: once a
 tool's counter has risen more than 23 mm since the bridge first saw the job,
@@ -331,6 +333,55 @@ never writes it, so its name, color and temperatures stay the tag's. The UUID is
 extra field named by `uuid_field`, `instance_uuid` by default, which must be a
 text field.
 
+### Loading a tagged spool
+
+A tag's instance UUID is its spool's identity, so on a printer with a tag
+reader, loading a spool from its NFC tag tells the bridge which spool is in
+the tool. That works on tool 0 of a Core One, Core One Oak, or Core One L,
+with `uuid_field` set. The bridge acts on a fresh tag load only: the first
+load after an unload outside a print, with no print job showing and no
+print started since, while the bridge read the printer and Spoolman at every
+poll. What it does depends on whose the tag is:
+
+- **The spool Spoolman assigns.** The load confirms the unconfirmed swap
+  that the unload opened. The flag clears, nothing moves, and the next
+  print start charges nothing provisionally.
+- **Another spool in Spoolman.** The bridge moves that spool into the
+  tool's location, wherever Spoolman has it: no location, a shelf, or
+  another tool's location. At the next poll it takes the spool as loaded,
+  as a claim does: the usage since the unload moves to it, and the spool
+  that was there, a staged spool included, is moved out of the location.
+  The tool the spool came from sees it leave, as when you move a spool in
+  Spoolman. You don't need to move the spool first.
+- **No spool in Spoolman.** The bridge charges as before, and logs that you
+  can import the tag's spool, or attach the tag to its spool, at the
+  [tag station](#tag-station).
+
+The bridge doesn't act on a tag, and charges as before, after these:
+
+- A runout or filament change during a print. The reload keeps the old
+  spool's tag data, whatever was loaded.
+- A restart of the bridge, a poll that couldn't read the printer or
+  Spoolman, or a reboot of the printer, between the unload and the load.
+- A menu load, or the bridge's own write, since the unload.
+
+In these cases the bridge flags the spool instead of moving it, until the
+next unload or a claim:
+
+- An archived spool has the tag's UUID. The bridge doesn't unarchive, move,
+  or charge it, and flags the archived spool. If the spool is in use again,
+  unarchive it, then unload and load again. If the tag was reused, rewrite
+  it at the tag station.
+- Two or more spools have the tag's UUID. Each of them is flagged. Give each
+  spool its own UUID, or rewrite the tag, then unload and load again.
+- A print running on another printer is charging the tag's spool. The spool
+  can't be in both, so two tags may carry the same UUID. The spool is
+  flagged with both tools' locations.
+
+If the bridge can't move the spool, it logs the error once and tries again
+at each poll. Before each try it reads the spool again, and it doesn't move
+a spool that was deleted, archived, or moved by you since its last read.
+
 ### Claims
 
 A claim tells the bridge which spool is in a tool when it can't know. To
@@ -399,6 +450,10 @@ The flags are:
 - Usage held because the active spool was deleted, on the spool staged in
   the location, until it becomes active at the next unload or print start.
 - An archived spool that's still loaded, until the next unload.
+- A tag load the bridge won't act on: an archived spool's, one two spools
+  share, or one a print on another printer charges (see [Loading a tagged
+  spool](#loading-a-tagged-spool)). It lasts until the next unload or a
+  claim.
 - With `flag_drift = true`, a mismatch between the printer's filament and the
   loaded spool. A menu load always causes one, because it drops the color and
   UUID.
@@ -780,9 +835,9 @@ reads it back, and refuses a tag that isn't blank unless you pass
   of the tag's by about 0.4 g a load.
 - A consumed weight on a tag that's negative or not finite is ignored, and
   the output says so.
-- The bridge doesn't assign a spool from its tag. Assign the spool to the
-  tool's Spoolman location before you load it from the tag (see
-  [docs/nfc-tags.md](docs/nfc-tags.md#loading-a-tagged-spool)).
+- On a printer with a tag reader, the bridge assigns a spool from its tag
+  when you load it (see [Loading a tagged spool](#loading-a-tagged-spool)).
+  That's tested against the simulator, not yet on the printer.
 - The station doesn't keep the tag's consumed weight and Spoolman's used
   weight in step. Each is copied once: from the tag by `import`, and to the
   tag by `write`. Write the tag again after you change the spool's name,
