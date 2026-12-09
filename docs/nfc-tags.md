@@ -356,9 +356,15 @@ both.
   next poll the bridge takes it as loaded, as a claim: the usage since
   the unload moves to it, and the spool that was in the location, a
   staged one included, is moved out (S15, S16, X17). The move re-reads
-  the spool first, as an eviction does. A spool that a running print on
-  another printer is charging moves too; that printer keeps charging it
-  until its next unload, and it's flagged as active in both tools (X18).
+  the spool first, as an eviction does. The tag overrides a Spoolman move
+  made since the unload: the tag's spool goes back in, and a spool moved
+  in gives way (S15, S16). A spool that a running print on another
+  printer is charging moves too (X18). If that printer still has it
+  loaded, which means two tags share a UUID, it keeps charging the spool
+  until its next unload, and the spool is flagged as active in both
+  tools. If that printer's print changed filament, its unconfirmed swap
+  takes the S3 path: no active spool, the print's usage held for the next
+  spool, and the flag that the spool was unloaded, then moved out.
 - An archived spool's UUID (S17) and a UUID two or more spools have (S18)
   are flagged until the next unload or a claim, and nothing moves.
 - A UUID no spool has is logged with a pointer to the tag station (S19).

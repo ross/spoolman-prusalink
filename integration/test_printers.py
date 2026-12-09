@@ -594,8 +594,10 @@ async def test_x17_tag_takes_its_spool_from_another_printer(
 
 
 async def test_x18_tag_takes_its_spool_from_a_running_print_elsewhere(world: World):
-    """B prints on E, and E's tag is loaded at A: E moves to LA, B keeps charging it with
-    nothing assigned, and E is flagged as active in both tools."""
+    """E's tag loaded at A while B prints on E: E moves to LA and is active in both.
+
+    B keeps charging E with nothing assigned, as with two tags that share one UUID.
+    """
     w = world
     it, b = w.at(IT), w.at(B)
     e = w.spools["E"]

@@ -352,11 +352,19 @@ poll. What it does depends on whose the tag is:
   another tool's location. At the next poll it takes the spool as loaded,
   as a claim does: the usage since the unload moves to it, and the spool
   that was there, a staged spool included, is moved out of the location.
-  A tag is definitive: the spool moves even from a print running on
-  another printer. That printer keeps charging the spool until its next
-  unload, and the spool is flagged as active in both tools. That means
-  two tags carry one UUID, or you carried the old spool there after a
-  filament change during the print.
+  A tag is definitive: it also overrides a move you made in Spoolman
+  since the unload, so if you moved the spool out of this tool's location,
+  or another spool in, the tag's spool goes back in and the other spool
+  out. The spool moves even from a print running on another printer:
+  - If that printer still has the spool loaded, which means two tags carry
+    one UUID, it keeps charging the spool until its next unload, and the
+    spool is flagged as active in both tools.
+  - If that printer's print changed filament and you carried the old spool
+    here, it has an unconfirmed swap open on the spool. It then treats the
+    move as the old spool leaving (S3 in the scenarios): it holds the
+    print's usage for the next spool you move into its location, and flags
+    the spool that it was unloaded and then moved out.
+
   The tool the spool came from sees it leave, as when you move a spool in
   Spoolman. You don't need to move the spool first.
 - **No spool in Spoolman.** If the spool in the location is certainly the
