@@ -703,8 +703,8 @@ spool. A blank tag is one whose bytes the reader holds are all zero.
   a printer preset. Without these, the printer treats the tag as a menu
   load, stops at the tag's detail screen, or stops tracking usage. On a
   Core One L, a tag whose material isn't a preset stops at the detail
-  screen whatever temperatures it carries, and loads with the tag's values
-  once you press **Confirm**.
+  screen even with every temperature on the tag, and loads with the tag's
+  values once you press **Confirm**.
 - A spool whose names, GTIN, and colors together don't fit the tag. The record
   payload is at most 255 bytes, which leaves the main region 217 bytes, and a
   spool with the longest names and five secondary colors needs 223.
@@ -770,11 +770,11 @@ reads it back, and refuses a tag that isn't blank unless you pass
   charged each spool with no flag. After a short print, the printer had
   added the print's usage to the tag's consumed weight.
 - On a Core One L, a tag whose material isn't a preset stops at the
-  printer's detail screen whatever temperatures it carries. The printer
+  printer's detail screen even with every temperature on the tag. The printer
   says some parameters are missing or invalid and marks none. Press
   **Confirm** before the screen gives way to the preset list, and the
-  load goes on with the tag's values. That was seen once, and a Core One
-  is expected to do the same.
+  load goes on with the tag's values. That was seen once. A Core One isn't
+  checked; its firmware reads the same way in the source.
 - The printer counts little of a load's purge against the tag's weight,
   and the bridge charges all of it, so Spoolman's used weight runs ahead
   of the tag's by about 0.4 g a load.

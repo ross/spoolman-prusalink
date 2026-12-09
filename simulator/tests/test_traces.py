@@ -594,7 +594,7 @@ REPLAYS: dict[str, Callable[[Recorder], None]] = {
 DISAGREEMENTS = {
     "F4-load-tag": (
         "the tag load counted 11 mm in the poll its sensor first read filament, then stayed "
-        "still for 40 s while the nozzle heated from the tag's preheat, before F3's 19, 76 "
+        "still for 40 s while the nozzle heated to the tag's 230, before F3's 19, 76 "
         "and 22 mm; the simulator runs a tag load as a menu load, which counts nothing "
         "before the 19 mm"
     ),

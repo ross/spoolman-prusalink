@@ -20,7 +20,7 @@ Draft, 2026-12-08. The device is built and its firmware runs. The
 station client has read the Prusament factory tag, and it has written a
 blank tag and read it back. Workstreams 1 to 4 are done, and the four
 commands of the command line have run on the station against a throwaway
-Spoolman. The printer has loaded the factory tag and a tag the station
+Spoolman. The printer has loaded the factory tag and two tags the station
 wrote, and workstream 5 is part done. [What has run](#what-has-run) has the
 results, and [`esphome/README.md`](../esphome/README.md#status) has the
 device's status. The codec is written and tested against the
@@ -517,8 +517,8 @@ board.
   reports a tag, written by another application, that made a Core One
   restart with a thermistor error. A tag written by the Prusa app worked.
   Workstream 5's comparison of the station's image with one from the
-  Prusa app is still to do. One station tag, for a preset material, has
-  loaded on the Core One L with no fault.
+  Prusa app is still to do. Two station tags, one for a preset material and
+  one not, have loaded on the Core One L with no fault.
 - **The INDX upgrade is a deadline.** The Core One L becomes an INDX in a
   few months, and the INDX firmware has no tag reader. Workstream 5,
   workstream 8's live check, and the tag traces must finish before the
@@ -555,10 +555,11 @@ A Prusament spool with a factory tag is on hand. It's the first tag the
 device reads, the codec's real sample, and the import command's test.
 The station never writes to it.
 
-[printer-behaviors.md](printer-behaviors.md) still lacks the tag traces:
-F4's and F24's tag rows. The printer's tag reader was fitted by
-2026-12-08 (D12), and two spools have tags. The traces are still to
-record, and they share workstream 5's deadline.
+[printer-behaviors.md](printer-behaviors.md) has one tag trace,
+`F4-load-tag`, recorded on 2026-12-08 with the printer's tag reader
+fitted (D12). It covers F4 and F24's idle tag check. F24 across a
+filament change with a tagged spool is still to record, and it shares
+workstream 5's deadline.
 
 ### What has run
 
@@ -569,9 +570,9 @@ them over a fake device and a fake Spoolman, and the integration suite
 runs an import, an attach, and a write over a fake device against
 Spoolman 0.27.1 (M13 to M15). Spoolman's decoder reads the written image
 as the spool. On 2026-12-06 all four commands ran on the station against a
-throwaway Spoolman 0.27.1. The results are below. Workstream 5 has had
-two runs on 2026-12-08, a load from the factory tag and a load from a tag
-the station wrote, and some of its criteria are still open. For workstreams 1 and 2, these
+throwaway Spoolman 0.27.1. The results are below. Workstream 5 ran
+on 2026-12-08: a load from the factory tag, loads from two tags the
+station wrote, and a short print. Two of its criteria are still open. For workstreams 1 and 2, these
 ran on hardware on 2026-12-05, with the fork's fix. The reads and writes went through the station client and
 `script/tag-station`:
 
@@ -722,8 +723,8 @@ about five minutes of extrusion:
 So the printer writes usage back to a tag the station wrote, and it
 changes nothing else on the tag.
 
-A load counts for little on the tag. Over each of three tag loads that
-day the tool counted 128 mm to 201 mm, which is 0.4 g to 0.6 g, and the
+A load counts for little on the tag. Over each of three loads from tags the station
+wrote that day the tool counted 128 mm to 201 mm, which is 0.4 g to 0.6 g, and the
 tag's remaining weight fell by about 0.1 g. The bridge charges a load's
 whole count to the spool, so Spoolman runs ahead of the tag by most of
 each load's purge. Why the printer counts so little of a load isn't read
@@ -828,8 +829,8 @@ These are inferred or untested:
 - On the Core One L, a tag whose name isn't a preset's stopped at the
   tag's detail screen with every temperature on the tag, and loaded after
   a Confirm. That was seen once, on 2026-12-08. The cause is read in the
-  firmware source at `7d9a6f1` and not confirmed: those builds start
-  `requires_ht_idler_door` as missing, and no tag field sets it. A Core
+  firmware source at `7d9a6f1` and not confirmed: Core One and Core One L
+  builds start `requires_ht_idler_door` as missing, and no tag field sets it. A Core
   One isn't checked. This qualifies "or no temperature below is missing"
   in [What a tag must carry](#what-a-tag-must-carry).
 - `Spoolman.tag_holder()` finds a UID's holder with the `tag` filter of
