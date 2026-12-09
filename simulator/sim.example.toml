@@ -17,6 +17,10 @@
 # continue_seconds = 0.0            # a load's wait at the sensor for Continue
 # purge_park_seconds = 0.0          # a load's move to where it purges, before the purge
 # color_seconds = 0.0               # a load's wait at the color question after its purge
+# assist_mm = 0.0                   # a tag load's turn of the gears before the filament
+#                                   # reaches the extruder's sensor
+# heat_seconds = 0.0                # a tag load's wait for the tag's temperature after
+#                                   # its slow feed
 # unload_seconds = 3.0
 # slow_load_mm = 40.0               # default: the model's
 # fast_load_mm = 20.0               # default: the model's

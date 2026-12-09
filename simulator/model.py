@@ -6,6 +6,7 @@ it directly and the server calls it with scaled real time.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import random
 import re
@@ -59,13 +60,16 @@ from simulator.slicer import (
 )
 from simulator.tool import (
     ASK_STEP,
+    ASSIST_STEP,
     AUTO_RETRACT_STEP,
     CORE_ONE_EXTRUDER,
     CORE_ONE_PRESETS,
+    DEFAULT_DENSITY,
     DEFAULT_TEMPERATURES,
     DERETRACT_STEP,
     DESELECT_STEP,
     EPSILON,
+    HEAT_STEP,
     INDX_EXTRUDER,
     INDX_PRESETS,
     INSERT_STEP,
@@ -82,7 +86,9 @@ from simulator.tool import (
     PRESET_ALIASES,
     RETRACTED_STEP,
     SELECT_STEP,
+    TAG_STEP,
     TYPE_STEP,
+    UNSENSED,
     WAITS,
     XL_DEV_KIT_EXTRUDER,
     XL_EXTRUDER,
@@ -94,6 +100,7 @@ from simulator.tool import (
     MmuProcess,
     Ramming,
     SimTool,
+    TagAmounts,
     Temperatures,
     UnloadProcess,
     describe,
@@ -592,6 +599,12 @@ class Settings:
     continue_seconds: float = 0.0
     purge_park_seconds: float = 0.0
     color_seconds: float = 0.0
+    # A tag load's autoload: how far the gears turn while the user pushes the filament from
+    # the side sensor to the extruder's, which depends on the user, and its wait after the
+    # slow feed while it reads the tag and the nozzle heats to the tag's temperature. The
+    # traced Core One L turned about 12 mm and waited about 40 s.
+    assist_mm: float = 0.0
+    heat_seconds: float = 0.0
     # How long a sync job's `G28` takes when the printer isn't homed, as after a boot.
     home_seconds: float = 0.0
     # How long the automatic chamber vents' move takes at a print's start: a `G28` when
@@ -868,6 +881,71 @@ def check_file_type(value: Any) -> str | None:
     if value is not None and not (isinstance(value, str) and 0 < len(value) <= 7):
         raise Invalid(f"a segment's material must be 1 to 7 characters, got {value!r}")
     return value
+
+
+# The brand a simulated tag names when a load gives none: the tag station writes the
+# vendor's name on every tag, so a tag load always has one.
+TAG_BRAND = "Generic"
+# The tag fields `load` takes, at their defaults: a preset load or a reload takes none.
+TAG_DEFAULTS: dict[str, Any] = dict(
+    brand=TAG_BRAND,
+    material_name=None,
+    gtin=None,
+    full_weight=None,
+    remaining_weight=None,
+    density=None,
+    full_weight_is_nominal=False,
+)
+# The namespaces the firmware derives a tag's UUIDs in (`UUIDInfo::UUIDInfo`,
+# `src/feature/openprinttag/data_utils.cpp:108-165`), the OpenPrintTag specification's.
+BRAND_NAMESPACE = uuidlib.UUID("5269dfb7-1559-440a-85be-aba5f3eff2d2")
+MATERIAL_NAMESPACE = uuidlib.UUID("616fc86d-7d99-4953-96c7-46d2836b9be9")
+PACKAGE_NAMESPACE = uuidlib.UUID("6f7d485e-db8d-4979-904e-a231cd6602b2")
+
+
+def _uuid5(namespace: uuidlib.UUID, name: bytes) -> uuidlib.UUID:
+    # uuid.uuid5 takes a bytes name only from Python 3.12.
+    digest = hashlib.sha1(namespace.bytes + name, usedforsecurity=False).digest()
+    return uuidlib.UUID(bytes=digest[:16], version=5)
+
+
+def _tag_uuids(brand: Any, material_name: Any, gtin: Any) -> tuple[str, str | None]:
+    """The material and package UUIDs the firmware derives for a tag that holds a brand
+    name, a material name and maybe a GTIN, and no UUIDs of its own: the brand's UUID from
+    its name, the material's from it and the material name, and the package's from it and
+    the GTIN in decimal, which a tag without a GTIN doesn't get (`data_utils.cpp:133-154`).
+    """
+    if not isinstance(brand, str) or not brand:
+        raise Invalid(f"a tag's brand must be a name, got {brand!r}")
+    if not isinstance(material_name, str) or not material_name:
+        raise Invalid(f"a tag's material_name must be a name, got {material_name!r}")
+    if gtin is not None and (isinstance(gtin, bool) or not isinstance(gtin, int) or gtin < 0):
+        raise Invalid(f"a tag's gtin must be a whole number of at least 0, got {gtin!r}")
+    brand_uuid = _uuid5(BRAND_NAMESPACE, brand.encode())
+    material = _uuid5(MATERIAL_NAMESPACE, brand_uuid.bytes + material_name.encode())
+    if gtin is None:
+        return str(material), None
+    return str(material), str(_uuid5(PACKAGE_NAMESPACE, brand_uuid.bytes + str(gtin).encode()))
+
+
+def _tag_amounts(tag: dict[str, Any]) -> TagAmounts | None:
+    """A tag's amounts, or None without a full and a remaining weight, which the firmware
+    can't track (`filament_usage_tracker.cpp:237-239`)."""
+    if tag["full_weight"] is None and tag["remaining_weight"] is None:
+        if tag["density"] is not None or tag["full_weight_is_nominal"]:
+            raise Invalid("a tag's density and nominal flag go with its weights")
+        return None
+    if tag["full_weight"] is None or tag["remaining_weight"] is None:
+        raise Invalid("a tag's amounts need both full_weight and remaining_weight")
+    full_weight = _positive(tag["full_weight"], "full_weight")
+    remaining = tag["remaining_weight"]
+    if isinstance(remaining, bool) or not isinstance(remaining, int | float) or remaining < 0:
+        raise Invalid(f"remaining_weight must be a number of at least 0, got {remaining!r}")
+    density = DEFAULT_DENSITY if tag["density"] is None else _positive(tag["density"], "density")
+    nominal = tag["full_weight_is_nominal"]
+    if not isinstance(nominal, bool):
+        raise Invalid(f"full_weight_is_nominal must be true or false, got {nominal!r}")
+    return TagAmounts(full_weight, float(remaining), density, nominal)
 
 
 def check_uuid(value: Any) -> str | None:
@@ -1158,12 +1236,23 @@ class SimPrinter:
                 self._select_slot(tool)
             elif step.phase == DESELECT_STEP:
                 self._deselect_slot()
+            elif step.phase == TAG_STEP:
+                self._read_tag(tool)
             else:  # RETRACTED_STEP
                 tool.path.auto_retracted = step.mm
                 self._log(
                     "load",
                     f"T{tool.index} auto-retracted {step.mm:g} mm: extruded {int(tool.extruded)}",
                 )
+
+    def _read_tag(self, tool: SimTool) -> None:
+        """The usage tracker notices the stored type's tag and reads it: its amounts count
+        down from the counter now, and PrusaLink reports them from here (`TagAmounts`). A
+        type the tracker already tracks keeps its count."""
+        m = tool.material
+        if m is not None and m.tag is not None and m.tag.since is None:
+            m.tag = replace(m.tag, since=tool.extruded)
+            self._log("load", f"T{tool.index} tag read: {m.tag.remaining_weight:g} g left")
 
     def _move(self, tool: SimTool, steps: list[LoadStep], most: float) -> float:
         """Run the head move for up to `most` mm; return the mm moved."""
@@ -1225,13 +1314,51 @@ class SimPrinter:
             *self._purge_steps(purge, extra, printing, auto_retract=auto_retract),
         ]
 
+    def _autoload_steps(self, purge: float | None) -> list[LoadStep]:
+        """The moves of a load from a tag: the autoload a tag on the reader starts when the
+        filament goes into the side sensor (`check_autoload`,
+        `src/feature/filament_sensor/filament_sensors_handler.cpp:246-291`, and
+        `PrusaGcodeSuite::M1701`, `src/marlin_stubs/pause/M1700_1_parse.cpp:98-239`).
+
+        The load to the gears comes first. The extruder's sensor reads none, so the gears
+        turn in 0.1 mm moves while the user pushes the filament in (`assist_insertion_process`,
+        `pause.cpp:651-686`), `assist_mm` of them after `insert_seconds`, and then the slow
+        feed runs (`load_to_gears_process`, `pause.cpp:688-711`). Only then is the tag read
+        and the nozzle heated to its temperature, `heat_seconds`, with no question: the
+        tag's hash came with the command (`M70X_preheat.cpp:119-192`), and the autoload
+        waits for the temperature without asking for Continue (`load_start_process`,
+        `pause.cpp:500-505`). The fast feed, the purge, the color question and the
+        auto-retract follow as a menu load's, with no move to the purge position, which only
+        `load_start_process`'s other branch takes.
+        """
+        s = self.settings
+        slow, fast, _purge = self._load_lengths()
+        slow = slow if s.slow_load_mm is None else s.slow_load_mm
+        fast = fast if s.fast_load_mm is None else s.fast_load_mm
+        return [
+            LoadStep(INSERT_STEP, s.insert_seconds),
+            LoadStep(ASSIST_STEP, s.assist_mm),
+            LoadStep("SLOW", slow),
+            LoadStep(HEAT_STEP, s.heat_seconds),
+            LoadStep("FAST", fast),
+            *self._purge_steps(purge, 0.0, False, auto_retract=True, park=False),
+        ]
+
     def _purge_steps(
-        self, purge: float | None, extra: float, printing: bool, *, auto_retract: bool
+        self,
+        purge: float | None,
+        extra: float,
+        printing: bool,
+        *,
+        auto_retract: bool,
+        park: bool = True,
     ) -> list[LoadStep]:
         """A load's steps from its park on: the type, the purge and what follows it, as
         `_load_steps` describes, with its overrides. The type is written once the moves
         before it have run, just before the purge is planned (`planner.synchronize` and
-        `mark_filament_as_loaded` in `purge_process`, `pause.cpp:789-797`)."""
+        `mark_filament_as_loaded` in `purge_process`, `pause.cpp:789-797`). The simulator
+        takes the usage tracker's read of a tag's amounts after the purge, so the purge
+        isn't counted against them (`TagAmounts`)."""
         s, ex = self.settings, self.model.extruder
         lengths = ex.lengths
         if ex.cleaner_purge_mm:
@@ -1244,9 +1371,10 @@ class SimPrinter:
         if ex.cleaner_purge_mm == 0:  # the iX
             purge = math.ceil(purge / IX_PURGE_STEP_MM - EPSILON) * IX_PURGE_STEP_MM
         steps = [
-            LoadStep(PARK_STEP, s.purge_park_seconds),
+            *([LoadStep(PARK_STEP, s.purge_park_seconds)] if park else []),
             LoadStep(TYPE_STEP),
             LoadStep("PURGE", purge),
+            LoadStep(TAG_STEP),
         ]
         if ex.cleaner_purge_mm is None:
             steps.append(LoadStep("RETRACT", -lengths.retract_mm))
@@ -1465,19 +1593,43 @@ class SimPrinter:
         uuid: str | None = None,
         purge_mm: float | None = None,
         temperatures: list[int] | None = None,
+        brand: str = TAG_BRAND,
+        material_name: str | None = None,
+        gtin: int | None = None,
+        full_weight: float | None = None,
+        remaining_weight: float | None = None,
+        density: float | None = None,
+        full_weight_is_nominal: bool = False,
     ) -> None:
         """Load filament into a tool: slow and fast feed, set the type, purge.
 
         `source` None keeps the previous type and is only for the reload a runout waits
         for. While the printer is off the filament is pushed in by hand: the type is set
-        at once and nothing is counted. `temperatures` is a tag's nozzle, preheat and bed
-        temperatures; without it a tag load takes the preset's.
+        at once and nothing is counted. Outside a job a tag load is the autoload the
+        filament's insertion starts (`_autoload_steps`); in the preview it's the preview's
+        load, which takes a menu load's steps.
+
+        The rest describe a tag. `temperatures` is its nozzle, preheat and bed
+        temperatures; without it a tag load takes the preset's. `uuid` is its instance
+        UUID. `brand` and `material_name`, which defaults to `name`, give its material
+        UUID, and `gtin` its package UUID, which it has only with one (`_tag_uuids`). With
+        `full_weight` and `remaining_weight`, in grams, the tool reports a `tag` object
+        (`TagAmounts`); `density`, in g/cm3, sets how fast its remaining weight drops.
 
         On an MMU only the reload runs, into the MMU, and it keeps the slot's type, which
         the change never cleared (`_mmu_reload_steps`).
         """
         t = self._tool(tool)
-        material = self._new_material(t, source, name, color, uuid, temperatures)
+        tag = dict(
+            brand=brand,
+            material_name=material_name,
+            gtin=gtin,
+            full_weight=full_weight,
+            remaining_weight=remaining_weight,
+            density=density,
+            full_weight_is_nominal=full_weight_is_nominal,
+        )
+        material = self._new_material(t, source, name, color, uuid, temperatures, tag)
         self._check_load(t, keep=source is None)
         if purge_mm is not None and self.feed is MMU:
             raise Invalid("the MMU's reload has no purge to set")
@@ -1513,25 +1665,36 @@ class SimPrinter:
         else:
             if not waiting:
                 self._menu_pick(t)
-            steps = self._load_steps(purge_mm, extra, waiting)
+            if source == "tag" and not waiting:
+                steps = self._autoload_steps(purge_mm)
+            else:
+                steps = self._load_steps(purge_mm, extra, waiting)
         self._start_load(t, steps, material)
         if job is None:
             self.screen = State.IDLE  # using the menu dismisses a finished or stopped screen
         self._show_state()
 
     def _new_material(
-        self, t: SimTool, source: str | None, name: Any, color: Any, uuid: Any, temps: Any
+        self,
+        t: SimTool,
+        source: str | None,
+        name: Any,
+        color: Any,
+        uuid: Any,
+        temps: Any,
+        tag: dict[str, Any] = TAG_DEFAULTS,
     ) -> Material | None:
+        described = [k for k, v in tag.items() if v != TAG_DEFAULTS[k]]
         if source is None:
-            if temps is not None:
-                raise Invalid("only a tag load takes temperatures")
+            if temps is not None or described:
+                raise Invalid("only a tag load takes temperatures or a tag's fields")
             return None
         if source not in ("tag", "preset"):
             raise Invalid(f"source must be tag or preset, got {source!r}")
         name, color = check_name(name), check_color(color)
         if source == "preset":
-            if uuid or temps is not None:
-                raise Invalid("a preset load has no UUID or temperatures")
+            if uuid or temps is not None or described:
+                raise Invalid("a preset load has no UUID, temperatures or tag fields")
             # The menu lists only the build's presets (`all_filament_types` in
             # `src/common/filament_list.hpp`), so PPS can't be picked on an MK4S.
             if name not in self.model.presets:
@@ -1551,20 +1714,22 @@ class SimPrinter:
             tag_temps = dict(zip(tag_temps, _check_temperatures(temps), strict=True))
         # Only tool 0 can read a tag: the models with a reader are MMU builds, whose other
         # slots are on only while the MMU is, and then the radio is off.
-        # A real tag carries its product's UUIDs; derive stable ones from the name and color.
+        material_name = name if tag["material_name"] is None else tag["material_name"]
+        material_uuid, package_uuid = _tag_uuids(tag["brand"], material_name, tag["gtin"])
         return Material(
             name,
             color,
             value,
-            material_uuid=str(uuidlib.uuid5(uuidlib.NAMESPACE_URL, f"material/{name}")),
-            package_uuid=str(uuidlib.uuid5(uuidlib.NAMESPACE_URL, f"package/{name}/{color}")),
+            material_uuid=material_uuid,
+            package_uuid=package_uuid,
+            tag=_tag_amounts(tag),
             **tag_temps,
         )
 
     def _hand_load(self, t: SimTool, material: Material | None) -> None:
         # Filament goes in even when there's no type to restore.
         t.store(t.kept() if material is None else material)
-        t.path.loaded, t.path.gap = True, 0.0
+        t.path.loaded, t.path.gap = True, 0.0  # the tracker reads a tag's amounts at boot
         self._log("load", f"T{t.index} loaded by hand while off: {describe(t.material)}")
 
     def unload(self, tool: int) -> None:
@@ -2377,6 +2542,10 @@ class SimPrinter:
     def boot(self) -> None:
         """Start the firmware: counters restart, types and the job counter survive.
 
+        The usage tracker's state is in RAM, so what it counted on a tag and hadn't written
+        is lost. It notices each stored tag again on its first cycles, takes the restarted
+        counter as its base and reads the tag (`filament_usage_tracker.cpp:127-152`).
+
         The idle sensor clear runs at boot, a power-panic boot too: the print it resumes
         isn't running yet, so the printer isn't printing (`print_utils_loop` in
         `src/common/print_utils.cpp`).
@@ -2384,6 +2553,9 @@ class SimPrinter:
         self.boot_id = new_boot_id()
         for t in self.tools.values():
             t.extruded, t.unload_count, t.extruded_at_unload = 0.0, 0, 0
+            if t.material is not None and t.material.tag is not None:
+                t.material.tag = t.material.tag.forgotten()
+                self._read_tag(t)
             # A load cut short leaves its filament in. On an MMU the slot switch says where
             # the filament is: a load cut before it leaves the extruder as the unload before
             # it left it, since where the unit's own feed stopped isn't modeled.
@@ -2636,7 +2808,9 @@ class SimPrinter:
         (`filament_sensors_handler.cpp:142-150`). The simulator's sensor fault reads no
         filament, as the idle sensor clear takes it. A load reads filament once its
         INSERT wait is over: the filament is at the sensor before the feed begins
-        (`pause.cpp:560-592`), and the F28 trace reads none while the nozzle heats. A menu
+        (`pause.cpp:560-592`), and the F28 trace reads none while the nozzle heats. A tag
+        load's autoload reads none through its assisted insertion too (`pause.cpp:651-686`,
+        F4). A menu
         unload leaves the filament in the sensor until `pull` takes it out, on INDX too
         (`FeedSystem.end_unload`). The per-sensor enable bits and the states before a sensor is
         ready aren't modeled.
@@ -2648,7 +2822,7 @@ class SimPrinter:
         if t.path.sensor_fault:
             return False
         if isinstance(t.process, LoadProcess) and self.feed is not MMU:
-            return t.process.phase != INSERT_STEP or t.path.sensed
+            return t.process.phase not in UNSENSED or t.path.sensed
         return t.path.sensed
 
     def _sensing_slot(self) -> SimTool | None:
@@ -3817,7 +3991,10 @@ def _tool_json(t: SimTool) -> dict:
 
 
 def _material_from(d: dict | None) -> Material | None:
-    return None if d is None else Material(**d)
+    if d is None:
+        return None
+    tag = d.get("tag")
+    return Material(**{**d, "tag": None if tag is None else TagAmounts(**tag)})
 
 
 def _process_from(d: dict | None) -> LoadProcess | UnloadProcess | MmuProcess | None:

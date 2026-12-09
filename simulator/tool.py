@@ -6,6 +6,7 @@ These sit below `model`, so a module that `model` imports can build them too.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -245,6 +246,61 @@ MK3_5_EXTRUDER = Extruder((266, 280), Lengths(4, 8, 105, 30, 50, 21), MK3_5_RAMM
 MINI_EXTRUDER = Extruder((325, 325), Lengths(4, 8, 400, 40, 320, 50), MINI_RAMMING)
 
 
+# What the firmware takes for a tag with no density or diameter (`data_utils.cpp:55-56`).
+DEFAULT_DENSITY = 1.24  # g/cm3
+FILAMENT_DIAMETER = 1.75  # mm
+
+
+@dataclass(frozen=True)
+class TagAmounts:
+    """The amounts a tag load's tag holds, which PrusaLink reports as the tool's `tag`.
+
+    The type's write assigns the tag to the tool. The firmware's usage tracker notices on a
+    later server cycle, reads the amounts, and reports the remaining weight less what the
+    tool has counted since, at the tag's grams per millimeter (`FilamentUsageTracker::step`,
+    `filament_report` and `tool_init_async`, `src/feature/openprinttag/
+    filament_usage_tracker/filament_usage_tracker.cpp:53-68, 125-152, 237-264`). Without a
+    full length on the tag, the grams per millimeter come from its density, 1.24 g/cm3 when
+    it has none, and a 1.75 mm diameter (`AmountsInfo`, `data_utils.cpp:50-74`); a tag's
+    full length isn't modeled. The tracker takes its base, the counter, when it notices the
+    tool's tag (`filament_usage_tracker.cpp:127-135`), and reads the amounts after. The
+    cycle it notices on is a matter of timing; the simulator takes it after the purge,
+    which the printer's readings fit (F4). `since` is that counter, None until the
+    tracker notices the tag, and nothing is reported until then. A counter below the base
+    counts nothing (`uncommited_consumption_mm_nolock`, `:48-51`).
+
+    The tracker's state is in RAM and its base goes with the tag's assignment, so a boot or
+    an unload drops `since`, and the next notice takes it again. `remaining_weight` is the
+    tag's: what the tracker read, less what it has written back since.
+    """
+
+    full_weight: float
+    remaining_weight: float
+    density: float = DEFAULT_DENSITY
+    full_weight_is_nominal: bool = False
+    since: float | None = None
+
+    @property
+    def grams_per_mm(self) -> float:
+        return self.density * FILAMENT_DIAMETER**2 * math.pi / 4 / 1000
+
+    def remaining(self, extruded: float) -> float:
+        """The remaining weight the firmware reports once the tool has counted `extruded`."""
+        assert self.since is not None, "only amounts the tracker has read count down"
+        used = max(0, int(extruded) - int(self.since))
+        return max(0.0, self.remaining_weight - used * self.grams_per_mm)
+
+    def written(self, extruded: float) -> TagAmounts:
+        """The tag once the tracker has written what it counted up to `extruded` and let it
+        go: the tag's remaining weight is what the tracker reported, and nothing counts
+        until the tracker notices the tag again."""
+        return replace(self, remaining_weight=self.remaining(extruded), since=None)
+
+    def forgotten(self) -> TagAmounts:
+        """The tag once the tracker has lost its count unwritten, as at a boot."""
+        return replace(self, since=None)
+
+
 @dataclass
 class Material:
     name: str
@@ -262,6 +318,9 @@ class Material:
     # reloads keep them.
     material_uuid: str | None = None
     package_uuid: str | None = None
+    # The tag's amounts, for a tag load whose tag holds all three; kept and dropped as the
+    # UUIDs are, since the firmware keeps the tag's link in the type's parameters.
+    tag: TagAmounts | None = None
 
     def temperatures(self) -> tuple[int, int, int]:
         """Return the nozzle, preheat and bed temperatures the printer reports."""
@@ -293,6 +352,7 @@ TYPE_STEP = "TYPE"  # writes the type
 AUTO_RETRACT_STEP = "AUTO_RETRACT"  # auto-retracts unless the firmware would skip it
 DERETRACT_STEP = "DERETRACT"  # what a ramming sequence starting with a feed does first
 RETRACTED_STEP = "RETRACTED"  # stores `mm` as the auto-retracted distance
+TAG_STEP = "TAG"  # the usage tracker reads the stored type's tag amounts, if it has any
 # An MMU's slot switch: SELECT makes the process's tool the selected slot, with its filament
 # in the extruder, as the end of a tool change does; DESELECT leaves no slot selected and
 # the extruder empty, as the end of an MMU unload does (`mmu2_mk4.cpp:674, 869-871`).
@@ -300,13 +360,27 @@ SELECT_STEP = "SELECT"
 DESELECT_STEP = "DESELECT"
 # Steps that move no filament for `mm` seconds. INSERT waits for the filament to reach the
 # sensor, which reads none until it ends; ASK waits at a question with the filament in; PARK
-# moves the head to where the load purges.
+# moves the head to where the load purges; HEAT waits for the nozzle to reach the type's
+# temperature, which a tag load reads only once the filament is in.
 INSERT_STEP = "INSERT"
 ASK_STEP = "ASK"
 PARK_STEP = "PARK"
-WAITS = frozenset({INSERT_STEP, ASK_STEP, PARK_STEP})
+HEAT_STEP = "HEAT"
+WAITS = frozenset({INSERT_STEP, ASK_STEP, PARK_STEP, HEAT_STEP})
+# A tag load's assisted insertion: the gears turn while the user pushes the filament from
+# the side sensor to the extruder's, which reads none until it's over.
+ASSIST_STEP = "ASSIST"
+UNSENSED = frozenset({INSERT_STEP, ASSIST_STEP})
 MARKERS = frozenset(
-    {TYPE_STEP, AUTO_RETRACT_STEP, DERETRACT_STEP, RETRACTED_STEP, SELECT_STEP, DESELECT_STEP}
+    {
+        TYPE_STEP,
+        AUTO_RETRACT_STEP,
+        DERETRACT_STEP,
+        RETRACTED_STEP,
+        TAG_STEP,
+        SELECT_STEP,
+        DESELECT_STEP,
+    }
 )
 
 
@@ -314,7 +388,7 @@ MARKERS = frozenset(
 class LoadStep:
     """One step of a load or unload: a signed E move in commanded mm, or a marker."""
 
-    # A move's phase is SLOW, FAST, PURGE, PRIME, RETRACT, RAM or UNLOAD, or on an MMU FEED,
+    # A move's phase is ASSIST, SLOW, FAST, PURGE, PRIME, RETRACT, RAM or UNLOAD, or on an MMU FEED,
     # the firmware's tool-change feed, or LOAD, its load to the nozzle; a marker's is one of
     # MARKERS, and a wait's one of WAITS.
     phase: str
@@ -510,8 +584,15 @@ class SimTool:
         """The firmware writes "none": the type goes, and a runout reload can restore it.
 
         Writing "none" also forgets the auto-retracted distance (`set_filament_type` in
-        `store_definition.cpp`).
+        `store_definition.cpp`). A tag's tracking ends: the tool has no tag assigned
+        (`ToolTag::for_tool_assigned`, `tool_tag_buddy.cpp:34-57`), so the tracker drops its
+        count (`filament_usage_tracker.cpp:127-139`). The unload flushed that count to the tag
+        first and waited for it (`unload_start_process`, `pause.cpp:1157-1175`); the
+        simulator writes all the tool counted up to the clear.
         """
+        m = self.material
+        if m is not None and m.tag is not None and m.tag.since is not None:
+            m.tag = m.tag.written(self.extruded)
         self.kept_type, self.material = self.material, None
         self.path.auto_retracted = None
 

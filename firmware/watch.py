@@ -1420,6 +1420,74 @@ WATCHED = (
         "59a94c1eb0a8994a",
         UPSTREAM_B1043D68,
     ),
+    # The tag load (F4). The autoload's order: the load to the gears, then the tag's preheat
+    # with no question when the tag's hash came with the command, then the autoload's own
+    # load, which waits for the temperature with no Continue and no move to the purge.
+    Watched(
+        "the autoload",
+        "src/marlin_stubs/pause/M1700_1_parse.cpp",
+        "function",
+        "PrusaGcodeSuite::M1701",
+        "SimPrinter._autoload_steps in simulator/model.py",
+        "cba724dea7d5da24",
+        UPSTREAM_7D8BF685,
+    ),
+    Watched(
+        "the load's start",
+        "src/marlin_stubs/pause/pause.cpp",
+        "function",
+        "Pause::load_start_process",
+        "SimPrinter._autoload_steps in simulator/model.py: the assisted insertion when the"
+        " extruder's sensor reads none, and the autoload's wait with no Continue",
+        "d25bb7f10954d200",
+        UPSTREAM_7D8BF685,
+    ),
+    Watched(
+        "the assisted insertion",
+        "src/marlin_stubs/pause/pause.cpp",
+        "function",
+        "Pause::assist_insertion_process",
+        "the ASSIST step in SimPrinter._autoload_steps in simulator/model.py, and UNSENSED in"
+        " simulator/tool.py",
+        "934be36a34a0577b",
+        UPSTREAM_7D8BF685,
+    ),
+    Watched(
+        "the tag's UUIDs",
+        "src/feature/openprinttag/data_utils.cpp",
+        "function",
+        "UUIDInfo::UUIDInfo",
+        "_tag_uuids and the namespaces in simulator/model.py",
+        "46f6996c7b9ea50e",
+        UPSTREAM_7D8BF685,
+    ),
+    Watched(
+        "the tag's amounts",
+        "src/feature/openprinttag/data_utils.cpp",
+        "function",
+        "AmountsInfo::AmountsInfo",
+        "TagAmounts in simulator/tool.py: grams per millimeter from the density",
+        "eaec07c4c7173de6",
+        UPSTREAM_7D8BF685,
+    ),
+    Watched(
+        "the tag's report",
+        "src/feature/openprinttag/filament_usage_tracker/filament_usage_tracker.cpp",
+        "function",
+        "FilamentUsageTracker::filament_report",
+        "TagAmounts.remaining in simulator/tool.py and _tag in simulator/prusalink.py",
+        "ba9a1811d9dc9375",
+        UPSTREAM_7D8BF685,
+    ),
+    Watched(
+        "the tracker's base",
+        "src/feature/openprinttag/filament_usage_tracker/filament_usage_tracker.cpp",
+        "function",
+        "FilamentUsageTracker::step",
+        "SimTool.clear_type in simulator/tool.py and _read_tag and boot in simulator/model.py",
+        "fec1d321e53fff8b",
+        UPSTREAM_7D8BF685,
+    ),
 )
 
 
