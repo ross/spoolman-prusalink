@@ -12,11 +12,15 @@ included, and the bridge can start with the wrong spool assigned. So the bridge 
 
 Everything here is pure, as `accounting.account()` is: each function takes the record
 and returns the new one. The caller keeps it, saves it, and acts on the decision.
+
+Choosing the spool from a tag (D10) needs other rules, since the tag's spool needn't be
+the active one: `owner()` says which spools have the tag's UUID, and `account()` acts on
+it only for a fresh tag load (`ToolState.fresh`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from enum import Enum
 
@@ -59,6 +63,43 @@ class Decision(Enum):
     KEEP = "keep"
     # A trusted tag whose UUID differs from the spool's in Spoolman.
     CONFLICT = "conflict"
+
+
+@dataclass(frozen=True)
+class TagOwner:
+    """The spools in Spoolman that have the instance UUID a tool's tag shows (D10)."""
+
+    uuid: str  # In lowercase.
+    spools: tuple[int, ...] = ()  # The ones that aren't archived.
+    archived: tuple[int, ...] = ()
+    # Each of `spools` that a print running in another tool is charging, with that
+    # tool's location.
+    busy: tuple[tuple[int, str], ...] = ()
+
+
+def owner(
+    material: Material | None,
+    spools: Iterable[Spool],
+    archived: Iterable[Spool],
+    busy: Mapping[int, str],
+) -> TagOwner | None:
+    """Return the spools that have the UUID of the tag a tool shows, or None for no tag.
+
+    `spools` is Spoolman's list, which leaves out the archived spools, and `archived` the
+    archived spools that have the tag's UUID, which the caller looked up. `busy` is where
+    a print running in another tool charges each spool, by spool. A type that isn't a
+    tag's, such as the bridge's own write, or a tag with no instance UUID, is no tag.
+    """
+    if material is None or not material.from_tag or not material.instance_uuid:
+        return None
+    uuid = material.instance_uuid.lower()
+    have = tuple(s.id for s in spools if (s.instance_uuid or "").lower() == uuid)
+    return TagOwner(
+        uuid,
+        have,
+        tuple(s.id for s in archived if (s.instance_uuid or "").lower() == uuid),
+        tuple((i, busy[i]) for i in have if i in busy),
+    )
 
 
 def without_uuid(seen: SeenTag) -> SeenTag:

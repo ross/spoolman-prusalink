@@ -18,6 +18,7 @@ from spoolman_prusalink.accounting import account as _account
 from spoolman_prusalink.accounting import hold_deleted as _hold_deleted
 from spoolman_prusalink.events import EventKind, Report
 from spoolman_prusalink.models import Material, ToolReading
+from spoolman_prusalink.tags import TagOwner
 
 # What the printer reports for the PLA preset, which `spool()` writes.
 PLA_TEMPS = {"nozzle_temperature": 215, "preheat_temperature": 170, "bed_temperature": 60}
@@ -725,10 +726,11 @@ def test_an_unload_in_a_pending_job_starts_it_without_the_start():
     assert kinds[:2] == [EventKind.UNLOAD, EventKind.SWAP_UNCONFIRMED]
     assert EventKind.SWAP_ASSUMED not in kinds
     assert res.runout == 7 and res.charges == [Charge(7, 30, "before unload")]
-    assert (res.state.job_id, res.state.pending_job, res.state.swap) == (42, None, SwapFlag(7))
+    swap = SwapFlag(7, runout=True)
+    assert (res.state.job_id, res.state.pending_job, res.state.swap) == (42, None, swap)
     res = account(res.state, BOOT, r(300, unloads=1, at_unload=130), loc(7), 42)
     assert EventKind.SWAP_ASSUMED not in [e.kind for e in res.events]
-    assert res.state.swap == SwapFlag(7, 170)
+    assert res.state.swap == SwapFlag(7, 170, runout=True)
     # A Spoolman change after the print still confirms it, as P3 says.
     res = account(res.state, BOOT, r(300, unloads=1, at_unload=130), loc(9))
     assert EventKind.SWAP_CONFIRMED in [e.kind for e in res.events]
@@ -882,7 +884,7 @@ def test_same_job_still_running_does_not_close_swap():
         ]
     )
     assert EventKind.SWAP_ASSUMED not in kinds
-    assert state.swap == SwapFlag(7, 600)
+    assert state.swap == SwapFlag(7, 600, runout=True)
 
 
 def test_next_unload_supersedes_open_swap():
@@ -1090,7 +1092,7 @@ def test_several_color_changes_in_one_print_are_each_an_unload():
     # The same job carrying on isn't a print start.
     assert EventKind.SWAP_ASSUMED not in kinds
     assert EventKind.STAGED_AT_PRINT not in kinds
-    assert (state.active, state.swap, state.provisional) == (8, SwapFlag(8, 200), None)
+    assert (state.active, state.swap, state.provisional) == (8, SwapFlag(8, 200, runout=True), None)
     assert (state.job_id, state.pending_job) == (42, None)
 
 
@@ -1105,7 +1107,7 @@ def test_runout_confirmed_after_the_print_ends_moves_usage_since_unload():
         ]
     )
     assert EventKind.SWAP_ASSUMED not in kinds
-    assert state.swap == SwapFlag(7, 400)
+    assert state.swap == SwapFlag(7, 400, runout=True)
     charges, kinds, state = run([(BOOT, r(800, unloads=1, at_unload=400), loc(9), None)], state)
     assert charges == [
         Charge(9, 400, "usage since unconfirmed swap"),
@@ -1127,7 +1129,7 @@ def test_runout_never_confirmed_is_assumed_at_the_next_print_start():
         ]
     )
     assert EventKind.SWAP_ASSUMED not in kinds
-    assert state.swap == SwapFlag(7, 400)
+    assert state.swap == SwapFlag(7, 400, runout=True)
     _, kinds, state = run([(BOOT, r(900, unloads=1, at_unload=400), loc(7), 43)], state)
     assert kinds.count(EventKind.SWAP_ASSUMED) == 1
     assert (state.swap, state.provisional) == (None, Provisional(7, 500, 43))
@@ -1267,7 +1269,7 @@ def test_empty_tool_usage_held_through_reboot_counts_toward_open_swap():
         Charge(7, 160, "held before the printer restarted"),
         Charge(7, 20, "extruded"),
     ]
-    assert state.swap == SwapFlag(7, 180)
+    assert state.swap == SwapFlag(7, 180, watched=False)
     charges, _, _ = run([(BOOT + 1, r(20), loc(7, 9))], state)
     assert charges == [
         Charge(9, 180, "usage since unconfirmed swap"),
@@ -1356,7 +1358,7 @@ def test_state_round_trip():
         active=7,
         assigned=8,
         evict=(5, 6),
-        swap=SwapFlag(7, 40, 41),
+        swap=SwapFlag(7, 40, 41, runout=True, watched=True),
         job_id=42,
         pending_job=43,
         pending_at=120,
@@ -1370,6 +1372,10 @@ def test_state_round_trip():
         extruded=150,
         reboot_pending=True,
         printed_empty=True,
+        # These three never stand together; the round trip doesn't mind.
+        fresh=True,
+        tagged=9,
+        refused=ev.TagShared("u", (9, 10)),
     )
     # Every field is set, so a field left out of to_json or from_json fails here.
     defaults = ToolState()
@@ -1382,6 +1388,26 @@ def test_state_saved_before_printed_empty_loads():
     data = ToolState(boot_id=BOOT, charged=100).to_json()
     del data["printed_empty"]
     assert ToolState.from_json(data) == ToolState(boot_id=BOOT, charged=100)
+
+
+@pytest.mark.parametrize(
+    "refused", [ev.TagShared("u", (9, 10)), ev.TagArchived("u", 9), ev.TagInUse("u", 9, "Other")]
+)
+def test_each_refused_tag_round_trips(refused):
+    s = ToolState(boot_id=BOOT, active=7, assigned=7, refused=refused)
+    assert ToolState.from_json(json.loads(json.dumps(s.to_json()))) == s
+
+
+def test_state_saved_before_the_tag_fields_loads():
+    # A deployed bridge's database has none of the fields for tags, on the tool or the swap.
+    state = ToolState(boot_id=BOOT, active=7, assigned=7, swap=SwapFlag(7, 20))
+    data = state.to_json()
+    for key in ("fresh", "tagged", "refused"):
+        del data[key]
+    for key in ("runout", "watched"):
+        del data["swap"][key]
+    # An old swap isn't known to be watched, so no tag confirms it.
+    assert ToolState.from_json(data) == replace(state, swap=SwapFlag(7, 20, watched=False))
 
 
 def test_state_saved_before_pending_empty_loads():
@@ -1636,7 +1662,7 @@ def test_swap_confirmed_after_reboot_leaves_usage_before_it_out_of_since_load():
             (222, r(0), loc(7)),  # reboot
         ]
     )
-    assert (state.swap, state.since_load) == (SwapFlag(7, 300), {})
+    assert (state.swap, state.since_load) == (SwapFlag(7, 300, watched=False), {})
     res = account(state, 222, r(0), loc(9, 7))
     assert res.charges == [
         Charge(9, 300, "usage since unconfirmed swap"),
@@ -1663,7 +1689,7 @@ def test_swap_confirmed_after_reboot_moves_usage_since_it_in_since_load():
             (222, r(50), loc(7)),  # reboot, then 50 to 7
         ]
     )
-    assert (state.swap, state.since_load) == (SwapFlag(7, 350), {7: 50})
+    assert (state.swap, state.since_load) == (SwapFlag(7, 350, watched=False), {7: 50})
     res = account(state, 222, r(50), loc(9, 7))
     assert res.charges == [
         Charge(9, 350, "usage since unconfirmed swap"),
@@ -1972,6 +1998,349 @@ def test_baseline_with_an_empty_location_names_no_spool():
     assert res.events == [ev.Baseline(extruded=100, spool=None)]
 
 
+# Tag loads: a tag confirms a swap (D15) or assigns its spool (D10)
+
+U7 = "77777777-0000-4000-8000-000000000007"
+U9 = "99999999-0000-4000-8000-000000000009"
+
+
+def tag(uuid, material_uuid="m"):
+    """A load from a tag. Without `material_uuid`, a type with a UUID the bridge wrote."""
+    return Material("PLA", "#73737b", uuid, material_uuid=material_uuid, **PLA_TEMPS)
+
+
+def is_7(spool_id):
+    """`matches` for a printer that reports spool 7's UUID."""
+    return spool_id == 7
+
+
+def unloaded_7(**kwargs):
+    """Spool 7 active and assigned, then an idle unload the bridge watched: a swap opens."""
+    _, _, state = run([(BOOT, r(100), loc(7))])
+    res = account(state, BOOT, r(120, None, 1, 120), loc(7), **kwargs)
+    return res.state
+
+
+def kinds_of(res):
+    return [e.kind for e in res.events]
+
+
+def test_an_idle_unload_opens_a_watched_swap_and_a_fresh_tag_window():
+    state = unloaded_7()
+    assert (state.swap, state.fresh) == (SwapFlag(7, runout=False, watched=True), True)
+
+
+def test_a_tag_with_the_spools_uuid_confirms_its_swap():
+    res = account(
+        unloaded_7(), BOOT, r(200, tag(U7), 1, 120), loc(7), None, is_7, tag=TagOwner(U7, (7,))
+    )
+    assert kinds_of(res) == [EventKind.TAG_CONFIRMED]
+    assert res.events[0] == ev.TagConfirmed(7, 0)
+    assert (res.state.swap, res.state.fresh, res.state.tagged) == (None, False, None)
+    assert res.charges == [Charge(7, 80, "extruded")]
+    # The print start finds no swap to assume, so nothing is provisional.
+    _, kinds, state = run(
+        [
+            (BOOT, r(200, tag(U7), 1, 120), loc(7), 42),
+            (BOOT, r(260, tag(U7), 1, 120), loc(7), 42),
+        ],
+        res.state,
+        is_7,
+    )
+    assert EventKind.SWAP_ASSUMED not in kinds and state.provisional is None
+
+
+def test_a_tag_shown_at_the_unloads_poll_confirms_the_swap():
+    _, _, state = run([(BOOT, r(100), loc(7))])
+    res = account(state, BOOT, r(200, tag(U7), 1, 120), loc(7), None, is_7, tag=TagOwner(U7, (7,)))
+    assert kinds_of(res) == [
+        EventKind.UNLOAD,
+        EventKind.SWAP_UNCONFIRMED,
+        EventKind.TAG_CONFIRMED,
+    ]
+    assert res.state.swap is None
+
+
+def test_a_tag_confirms_with_no_owner_looked_up_yet():
+    # The confirmation needs only the spool's UUID, which `matches` compares.
+    res = account(unloaded_7(), BOOT, r(200, tag(U7), 1, 120), loc(7), None, is_7)
+    assert kinds_of(res) == [EventKind.TAG_CONFIRMED]
+    assert res.state.fresh  # Still waiting to learn whose the tag is.
+
+
+@pytest.mark.parametrize(
+    "material, matches",
+    [
+        (tag(U7, material_uuid=None), is_7),  # The bridge's own write, not a tag.
+        (tag(U9), lambda _spool_id: False),  # Another spool's tag.
+    ],
+)
+def test_only_a_tag_with_the_spools_own_uuid_confirms(material, matches):
+    res = account(unloaded_7(), BOOT, r(200, material, 1, 120), loc(7), None, matches)
+    assert EventKind.TAG_CONFIRMED not in kinds_of(res)
+    assert res.state.swap is not None
+
+
+def test_a_tag_shown_with_a_job_confirms_nothing():
+    res = account(unloaded_7(), BOOT, r(200, tag(U7), 1, 120), loc(7), 42, is_7)
+    assert EventKind.TAG_CONFIRMED not in kinds_of(res)
+    assert res.state.swap is not None
+
+
+def test_a_tag_never_confirms_a_runout_swap():
+    # Spool 7 runs out in print 42, and the reload shows its tag again (P2, P4).
+    _, _, state = run(
+        [
+            (BOOT, r(100), loc(7)),
+            (BOOT, r(100), loc(7), 42),
+            (BOOT, r(300), loc(7), 42),
+            (BOOT, r(320, None, 1, 320), loc(7), 42),
+            (BOOT, r(400, tag(U7), 1, 320), loc(7), 42),
+            (BOOT, r(450, tag(U7), 1, 320), loc(7)),
+        ],
+        matches=is_7,
+    )
+    assert state.swap == SwapFlag(7, 130, runout=True, watched=True)
+    assert not state.fresh
+    # The next print assumes the same spool, as before.
+    _, kinds, state = run(
+        [(BOOT, r(450, tag(U7), 1, 320), loc(7), 43), (BOOT, r(500, tag(U7), 1, 320), loc(7), 43)],
+        state,
+        is_7,
+    )
+    assert EventKind.SWAP_ASSUMED in kinds and state.provisional is not None
+
+
+def test_a_missed_poll_after_the_unload_is_a_blind_spell():
+    state = unloaded_7()
+    res = account(state, BOOT, r(150, None, 1, 120), loc(7), watched=False)
+    assert res.state.swap == SwapFlag(7, watched=False) and not res.state.fresh
+    res = account(res.state, BOOT, r(200, tag(U7), 1, 120), loc(7), None, is_7, tag=TagOwner(U7))
+    assert EventKind.TAG_CONFIRMED not in kinds_of(res)
+    assert EventKind.TAG_UNKNOWN not in kinds_of(res)
+    assert res.state.swap is not None
+
+
+def test_an_unload_seen_after_a_blind_spell_isnt_watched():
+    _, _, state = run([(BOOT, r(100), loc(7))])
+    res = account(state, BOOT, r(200, tag(U7), 1, 120), loc(7), None, is_7, watched=False)
+    assert kinds_of(res) == [EventKind.UNLOAD, EventKind.SWAP_UNCONFIRMED]
+    assert res.state.swap == SwapFlag(7, 80, watched=False) and not res.state.fresh
+
+
+def test_a_reboot_after_the_unload_is_a_blind_spell():
+    state = unloaded_7()
+    res = account(state, BOOT + 1, r(10, tag(U7)), loc(7), None, is_7, tag=TagOwner(U7, (7,)))
+    assert EventKind.TAG_CONFIRMED not in kinds_of(res)
+    assert res.state.swap == SwapFlag(7, 10, watched=False) and not res.state.fresh
+
+
+def test_a_skipped_poll_after_the_unload_is_a_blind_spell():
+    state = unloaded_7()
+    res = account(state, BOOT, r(150, None, 1, 120), loc(7, 8, 9))
+    assert res.skipped
+    res = account(res.state, BOOT, r(200, tag(U7), 1, 120), loc(7), None, is_7)
+    assert EventKind.TAG_CONFIRMED not in kinds_of(res)
+    assert res.state.swap == SwapFlag(7, 80, watched=False)
+
+
+def test_a_fresh_tag_of_another_spool_assigns_it_once_it_is_in_the_location():
+    state = unloaded_7()
+    owner = TagOwner(U9, (9,))
+    res = account(state, BOOT, r(200, tag(U9), 1, 120), loc(7), tag=owner)
+    assert res.events == [ev.TagAssigned(9, 7)]
+    assert (res.state.tagged, res.state.fresh, res.state.active) == (9, False, 7)
+    assert res.charges == [Charge(7, 80, "extruded")]  # Until spool 9 is in the location.
+    # Spoolman doesn't have it there yet: still waiting.
+    res = account(res.state, BOOT, r(210, tag(U9), 1, 120), loc(7), tag=owner)
+    assert res.state.tagged == 9 and res.events == []
+    res = account(res.state, BOOT, r(230, tag(U9), 1, 120), loc(7, 9), tag=owner)
+    assert res.events == [ev.Claimed(9, 7, None, ((7, 90),), "unload", tag=True)]
+    assert res.charges == [
+        Charge(9, 90, "tagged usage since load"),
+        Charge(7, -90, "moved to tagged spool"),
+        Charge(9, 20, "extruded"),
+    ]
+    assert not res.claimed  # No box to clear.
+    assert res.resync
+    st = res.state
+    assert (st.active, st.assigned, st.evict, st.swap, st.tagged) == (9, 9, (7,), None, None)
+
+
+def test_a_tagged_spool_already_in_the_location_is_taken_at_once():
+    res = account(unloaded_7(), BOOT, r(200, tag(U9), 1, 120), loc(7, 9), tag=TagOwner(U9, (9,)))
+    assert kinds_of(res) == [EventKind.TAG_ASSIGNED, EventKind.CLAIMED]
+    assert (res.state.active, res.state.tagged) == (9, None)
+
+
+def test_a_fresh_tag_takes_the_place_of_the_staged_spool():
+    # Spool 8 was staged, and the unload made it active; then spool 9 was loaded.
+    _, _, state = run(
+        [
+            (BOOT, r(100), loc(7)),
+            (BOOT, r(100), loc(7, 8)),
+            (BOOT, r(120, None, 1, 120), loc(7, 8)),
+        ]
+    )
+    assert (state.active, state.evict, state.fresh) == (8, (7,), True)
+    owner = TagOwner(U9, (9,))
+    res = account(state, BOOT, r(200, tag(U9), 1, 120), loc(8), tag=owner)
+    assert res.events == [ev.TagAssigned(9, 8)]
+    res = account(res.state, BOOT, r(210, tag(U9), 1, 120), loc(8, 9), tag=owner)
+    assert res.events == [ev.Claimed(9, 8, None, ((8, 80),), "unload", tag=True)]
+    assert (res.state.active, res.state.evict) == (9, (8,))
+
+
+def test_a_fresh_tag_of_the_spool_being_evicted_takes_it_back():
+    _, _, state = run(
+        [
+            (BOOT, r(100), loc(7)),
+            (BOOT, r(100), loc(7, 8)),
+            (BOOT, r(120, None, 1, 120), loc(7, 8)),
+        ]
+    )
+    # Spool 7 is still in the location, awaiting eviction, and its tag is loaded.
+    res = account(state, BOOT, r(200, tag(U7), 1, 120), loc(7, 8), tag=TagOwner(U7, (7,)))
+    assert kinds_of(res) == [EventKind.TAG_ASSIGNED, EventKind.CLAIMED]
+    assert (res.state.active, res.state.assigned, res.state.evict) == (7, 7, (8,))
+
+
+def test_a_fresh_tag_with_nothing_active_assigns_its_spool():
+    _, _, state = run(
+        [
+            (BOOT, r(100), loc(7)),
+            (BOOT, r(100), loc()),
+            (BOOT, r(120, None, 1, 120), loc()),
+        ]
+    )
+    assert (state.active, state.fresh) == (None, True)
+    owner = TagOwner(U9, (9,))
+    res = account(state, BOOT, r(200, tag(U9), 1, 120), loc(), tag=owner)
+    assert res.events == [ev.TagAssigned(9, None), ev.HoldUnassigned()]
+    res = account(res.state, BOOT, r(230, tag(U9), 1, 120), loc(9), tag=owner)
+    assert res.events[0] == ev.Claimed(9, None, None, (), "unload", tag=True)
+    assert res.charges == [Charge(9, 110, "extruded")]
+
+
+def test_a_fresh_tag_of_the_active_spool_does_nothing_more():
+    # Spoolman first: spool 8 staged, unloaded and loaded from its own tag (S1).
+    _, _, state = run(
+        [
+            (BOOT, r(100), loc(7)),
+            (BOOT, r(100), loc(7, 8)),
+            (BOOT, r(120, None, 1, 120), loc(7, 8)),
+        ]
+    )
+    res = account(state, BOOT, r(200, tag(U9), 1, 120), loc(7, 8), tag=TagOwner(U9, (8,)))
+    assert res.events == [] and not res.state.fresh and res.state.tagged is None
+
+
+@pytest.mark.parametrize(
+    "owner, refusal",
+    [
+        (TagOwner(U9, (9, 10)), ev.TagShared(U9, (9, 10))),
+        (TagOwner(U9, (9,), (11,)), ev.TagShared(U9, (9, 11))),
+        (TagOwner(U9, (), (11,)), ev.TagArchived(U9, 11)),
+        (TagOwner(U9, (9,), (), ((9, "Other"),)), ev.TagInUse(U9, 9, "Other")),
+    ],
+)
+def test_a_fresh_tag_the_bridge_wont_act_on_is_refused_until_the_next_unload(owner, refusal):
+    res = account(unloaded_7(), BOOT, r(200, tag(U9), 1, 120), loc(7), tag=owner)
+    assert res.events == [refusal]
+    assert (res.state.refused, res.state.tagged, res.state.active) == (refusal, None, 7)
+    assert res.state.swap is not None  # Accounted as before.
+    res = account(res.state, BOOT, r(220, tag(U9), 1, 120), loc(7), tag=owner)
+    assert res.events == [] and res.state.refused == refusal
+    res = account(res.state, BOOT, r(220, None, 2, 220), loc(7))
+    assert res.state.refused is None
+
+
+def test_a_claim_clears_a_refused_tag_and_a_tagged_spool():
+    state = unloaded_7()
+    res = account(state, BOOT, r(200, tag(U9), 1, 120), loc(7), tag=TagOwner(U9, (9, 10)))
+    res = account(res.state, BOOT, r(210, tag(U9), 1, 120), loc(7), claim=7)
+    assert res.state.refused is None
+    res = account(state, BOOT, r(200, tag(U9), 1, 120), loc(7), tag=TagOwner(U9, (9,)))
+    # The user claims spool 8 before spool 9 reaches the location: the user's word wins.
+    res = account(res.state, BOOT, r(210, tag(U9), 1, 120), loc(7, 8), claim=8)
+    assert (res.state.active, res.state.tagged) == (8, None)
+
+
+def test_an_unload_drops_a_tagged_spool_still_on_its_way():
+    state = unloaded_7()
+    res = account(state, BOOT, r(200, tag(U9), 1, 120), loc(7), tag=TagOwner(U9, (9,)))
+    res = account(res.state, BOOT, r(220, None, 2, 220), loc(7))
+    assert res.state.tagged is None and res.state.fresh
+
+
+def test_an_unknown_tag_is_reported_when_no_spool_is_certain():
+    res = account(unloaded_7(), BOOT, r(200, tag(U9), 1, 120), loc(7), tag=TagOwner(U9))
+    assert res.events == [ev.TagUnknown(U9)]
+    assert res.state.refused is None and not res.state.fresh
+
+
+def test_an_unknown_tag_on_a_certain_spool_is_left_to_the_uuid_checks():
+    # Spool 8 is active after an S1 swap: the bridge adopts the tag's UUID or flags a
+    # conflict, as for any tag (Q10).
+    _, _, state = run(
+        [
+            (BOOT, r(100), loc(7)),
+            (BOOT, r(100), loc(7, 8)),
+            (BOOT, r(120, None, 1, 120), loc(7, 8)),
+        ]
+    )
+    res = account(state, BOOT, r(200, tag(U9), 1, 120), loc(8), tag=TagOwner(U9))
+    assert res.events == [] and not res.state.fresh
+
+
+def test_a_fresh_tag_waits_for_whose_it_is():
+    state = unloaded_7()
+    res = account(state, BOOT, r(200, tag(U9), 1, 120), loc(7))
+    assert res.events == [] and res.state.fresh
+    res = account(res.state, BOOT, r(210, tag(U9), 1, 120), loc(7), tag=TagOwner(U9, (9,)))
+    assert res.events == [ev.TagAssigned(9, 7)]
+
+
+@pytest.mark.parametrize(
+    "material",
+    [
+        tag(U9, material_uuid=None),  # A menu load or the bridge's write.
+        Material("PLA", None, None, material_uuid="m", **PLA_TEMPS),  # A tag with no UUID.
+    ],
+)
+def test_a_load_that_isnt_a_tags_ends_the_fresh_window(material):
+    res = account(unloaded_7(), BOOT, r(200, material, 1, 120), loc(7))
+    assert not res.state.fresh and res.events == []
+
+
+def test_a_tag_shown_with_a_job_waits_and_a_print_start_ends_the_window():
+    state = unloaded_7()
+    owner = TagOwner(U9, (9,))
+    res = account(state, BOOT, r(200, tag(U9), 1, 120), loc(7), 42, tag=owner)
+    assert res.events == [] and res.state.fresh
+    res = account(res.state, BOOT, r(260, tag(U9), 1, 120), loc(7), 42, tag=owner)
+    assert EventKind.SWAP_ASSUMED in kinds_of(res)
+    assert not res.state.fresh and res.state.tagged is None
+
+
+def test_a_runout_unload_opens_no_fresh_window():
+    _, _, state = run(
+        [
+            (BOOT, r(100), loc(7)),
+            (BOOT, r(100), loc(7), 42),
+            (BOOT, r(300), loc(7), 42),
+            (BOOT, r(320, None, 1, 320), loc(7), 42),
+        ]
+    )
+    assert state.swap == SwapFlag(7, runout=True) and not state.fresh
+
+
+def test_an_unload_at_the_poll_that_first_sees_a_job_opens_no_fresh_window():
+    _, _, state = run([(BOOT, r(100), loc(7))])
+    res = account(state, BOOT, r(120, None, 1, 120), loc(7), 42)
+    assert res.state.swap == SwapFlag(7) and not res.state.fresh
+
+
 # Legal states
 
 # A state that has seen the printer, with spool 7 active and assigned.
@@ -2043,6 +2412,30 @@ def test_a_new_tool_and_a_loaded_tool_are_legal():
         (
             replace(LEGAL, pending_empty=True),
             "a tool is empty at a pending job only while a job is pending",
+        ),
+        (
+            replace(LEGAL, tagged=7),
+            "a tagged spool is neither the active spool nor awaiting eviction",
+        ),
+        (
+            replace(LEGAL, tagged=8, evict=(8,)),
+            "a tagged spool is neither the active spool nor awaiting eviction",
+        ),
+        (
+            replace(LEGAL, fresh=True, tagged=8),
+            "a fresh tag load, a tagged spool, and a refused tag don't stand together",
+        ),
+        (
+            replace(LEGAL, tagged=8, refused=ev.TagArchived("u", 9)),
+            "a fresh tag load, a tagged spool, and a refused tag don't stand together",
+        ),
+        (
+            replace(LEGAL, fresh=True, swap=SwapFlag(7, runout=True)),
+            "a tag load is fresh only after an unload the bridge watched that wasn't a runout",
+        ),
+        (
+            replace(LEGAL, fresh=True, swap=SwapFlag(7, watched=False)),
+            "a tag load is fresh only after an unload the bridge watched that wasn't a runout",
         ),
     ],
 )

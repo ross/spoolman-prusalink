@@ -15,7 +15,15 @@ from dataclasses import dataclass, fields
 from typing import ClassVar
 
 from .drift import Difference, describe
-from .events import Event, EventKind, StagedAtPrint, StagedAtReboot
+from .events import (
+    Event,
+    EventKind,
+    StagedAtPrint,
+    StagedAtReboot,
+    TagArchived,
+    TagRefusal,
+    TagShared,
+)
 from .models import Spool
 
 log = logging.getLogger("spoolman_prusalink")
@@ -332,6 +340,39 @@ class ProvisionalCharge(Condition, name="provisional_charge"):
         )
 
 
+@dataclass(frozen=True)
+class TagRefused(Condition, name="tag_refused"):
+    """A fresh tag load the bridge won't act on (`ToolState.refused`), flagged on each
+    spool it names."""
+
+    spool: int
+    event: TagRefusal
+
+    def flag(self, ctx: Context) -> str:
+        ev = self.event
+        if isinstance(ev, TagShared):
+            others = [str(i) for i in ev.spools if i != self.spool]
+            so = f"so does spool {others[0]}" if len(others) == 1 else "so do spools "
+            so += " and ".join(others) if len(others) > 1 else ""
+            return (
+                f"the tag loaded has this spool's instance UUID, {ev.uuid}, and {so}, so "
+                "the bridge doesn't take any of them as loaded. Give each "
+                f"spool its own '{UUID_FIELD_NAME}', or rewrite the tag at the tag station, "
+                "then unload and load again."
+            )
+        if isinstance(ev, TagArchived):
+            return (
+                f"this spool is archived, but the tag loaded has its instance UUID, "
+                f"{ev.uuid}. If the spool is in use again, unarchive it, then unload and "
+                "load again. If the tag was reused, rewrite it at the tag station."
+            )
+        return (
+            f"the tag loaded has this spool's instance UUID, {ev.uuid}, but a print in "
+            f"{ev.where} is charging this spool, so the bridge doesn't move it. If two tags "
+            "carry the UUID, rewrite one at the tag station."
+        )
+
+
 def provisional(
     spool: int, mm: int, job_id: int | None, last: Iterable[Condition], *, printing: bool
 ) -> ProvisionalCharge:
@@ -373,7 +414,8 @@ class UuidConflict(Logged, name="uuid_conflict", compared=True):
             f"the loaded tag's instance UUID is {self.tag_uuid}, but "
             f"this spool's is {self.spool_uuid}. If the tag is this spool's, set "
             f"'{UUID_FIELD_NAME}' to the tag's UUID or clear it. If not, move the tag's "
-            f"spool into {ctx.location} and tick '{CLAIM_FIELD_NAME}' on it."
+            f"spool into {ctx.location} and tick '{CLAIM_FIELD_NAME}' on it. If the tag's "
+            "spool isn't in Spoolman, import it, or attach the tag to it, at the tag station."
         )
 
 

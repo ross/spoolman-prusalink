@@ -140,6 +140,46 @@ MESSAGES = [
         ev.CounterAnomaly(200, 100, unloads_from=2, unloads_to=1, at_unload=150),
         "unload_count 2 -> 1, extruded_at_unload=150, charged=100, extruded=200",
     ),
+    (
+        ev.Claimed(9, 7, None, ((7, 30),), "unload", tag=True),
+        "spool 9 loaded from its tag in place of spool 7: moved 30 mm from spool 7 (usage "
+        "since the last unload)",
+    ),
+    (
+        ev.TagConfirmed(7, 40),
+        "the tag loaded is spool 7's: the unload was a reload of the same spool, so the "
+        "40 mm charged to it since the unload stays there",
+    ),
+    (
+        ev.TagAssigned(9, 7),
+        "the tag loaded is spool 9's: moving it into this location and taking it as the "
+        "spool loaded in place of spool 7",
+    ),
+    (
+        ev.TagAssigned(9, None),
+        "the tag loaded is spool 9's: moving it into this location and taking it as the "
+        "spool loaded",
+    ),
+    (
+        ev.TagUnknown("u-1"),
+        "the tag loaded has instance UUID u-1, which no spool in Spoolman has; import its "
+        "spool, or attach the tag to its spool, at the tag station",
+    ),
+    (
+        ev.TagShared("u-1", (9, 10)),
+        "the tag loaded has instance UUID u-1, which spools 9 and 10 have; not taking any "
+        "of them as loaded",
+    ),
+    (
+        ev.TagArchived("u-1", 9),
+        "the tag loaded has instance UUID u-1, which archived spool 9 has; not "
+        "unarchiving, moving or charging it",
+    ),
+    (
+        ev.TagInUse("u-1", 9, "Other"),
+        "the tag loaded is spool 9's, but a print in Other is charging spool 9; two tags "
+        "may have instance UUID u-1, so not moving it",
+    ),
 ]
 
 
@@ -176,6 +216,7 @@ def test_fields_are_the_dataclass_fields():
         "deleted_spool": None,
         "moved": ((7, 550),),
         "since": "unload",
+        "tag": False,
     }
     assert ev.HoldEmpty().fields() == {}
 

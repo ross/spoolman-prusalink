@@ -77,6 +77,16 @@ class EventKind(StrEnum):
     # every poll of the print, so it isn't a warning.
     LOST_EMPTY = "lost_empty"
     COUNTER_ANOMALY = "counter_anomaly", Report.WARNING
+    # A fresh tag load with the active spool's UUID confirmed an unconfirmed swap (D15).
+    TAG_CONFIRMED = "tag_confirmed"
+    # A fresh tag load showed a spool that isn't the tool's: the bridge takes it (D10).
+    TAG_ASSIGNED = "tag_assigned"
+    # A fresh tag load whose UUID no spool in Spoolman has.
+    TAG_UNKNOWN = "tag_unknown"
+    # Fresh tag loads the bridge won't act on. Each is kept on the tool and flagged.
+    TAG_SHARED = "tag_shared", Report.WARNING
+    TAG_ARCHIVED = "tag_archived", Report.WARNING
+    TAG_IN_USE = "tag_in_use", Report.WARNING
 
 
 # Usage moved from other spools by a claim or a correction: (spool, mm) pairs.
@@ -277,6 +287,8 @@ class Claimed(Event, kind=EventKind.CLAIMED):
     deleted_spool: int | None  # With no spool active, the deleted one it replaces.
     moved: Moved
     since: str  # "unload" or "reboot": the start of the usage moved.
+    # The claim is a fresh tag load's (`ToolState.tagged`), not the user's.
+    tag: bool = False
 
     @property
     def message(self) -> str:
@@ -286,7 +298,8 @@ class Claimed(Event, kind=EventKind.CLAIMED):
             replaced = f"in place of deleted spool {self.deleted_spool}"
         else:
             replaced = "with no spool active"
-        return f"spool {self.spool} claimed {replaced}: moved {_moved(self.moved, self.since)}"
+        how = "loaded from its tag" if self.tag else "claimed"
+        return f"spool {self.spool} {how} {replaced}: moved {_moved(self.moved, self.since)}"
 
 
 @dataclass(frozen=True)
@@ -485,3 +498,88 @@ class CounterAnomaly(Event, kind=EventKind.COUNTER_ANOMALY):
             f"extruded_at_unload={self.at_unload}, charged={self.charged}, "
             f"extruded={self.extruded}"
         )
+
+
+@dataclass(frozen=True)
+class TagConfirmed(Event, kind=EventKind.TAG_CONFIRMED):
+    spool: int
+    mm: int  # Usage since the unload, which stays on the spool.
+
+    @property
+    def message(self) -> str:
+        return (
+            f"the tag loaded is spool {self.spool}'s: the unload was a reload of the same "
+            f"spool, so the {self.mm} mm charged to it since the unload stays there"
+        )
+
+
+@dataclass(frozen=True)
+class TagAssigned(Event, kind=EventKind.TAG_ASSIGNED):
+    spool: int
+    active: int | None  # The spool that was active, if any.
+
+    @property
+    def message(self) -> str:
+        instead = "" if self.active is None else f" in place of spool {self.active}"
+        return (
+            f"the tag loaded is spool {self.spool}'s: moving it into this location and "
+            f"taking it as the spool loaded{instead}"
+        )
+
+
+@dataclass(frozen=True)
+class TagUnknown(Event, kind=EventKind.TAG_UNKNOWN):
+    uuid: str
+
+    @property
+    def message(self) -> str:
+        return (
+            f"the tag loaded has instance UUID {self.uuid}, which no spool in Spoolman has; "
+            "import its spool, or attach the tag to its spool, at the tag station"
+        )
+
+
+@dataclass(frozen=True)
+class TagShared(Event, kind=EventKind.TAG_SHARED):
+    uuid: str
+    spools: tuple[int, ...]  # Every spool with the UUID, archived ones included.
+
+    @property
+    def message(self) -> str:
+        ids = " and ".join(str(i) for i in self.spools)
+        return (
+            f"the tag loaded has instance UUID {self.uuid}, which spools {ids} have; "
+            "not taking any of them as loaded"
+        )
+
+
+@dataclass(frozen=True)
+class TagArchived(Event, kind=EventKind.TAG_ARCHIVED):
+    uuid: str
+    spool: int  # The archived spool with the UUID.
+
+    @property
+    def message(self) -> str:
+        return (
+            f"the tag loaded has instance UUID {self.uuid}, which archived spool "
+            f"{self.spool} has; not unarchiving, moving or charging it"
+        )
+
+
+@dataclass(frozen=True)
+class TagInUse(Event, kind=EventKind.TAG_IN_USE):
+    uuid: str
+    spool: int
+    where: str  # The other tool's location, where a print is charging the spool.
+
+    @property
+    def message(self) -> str:
+        return (
+            f"the tag loaded is spool {self.spool}'s, but a print in {self.where} is "
+            f"charging spool {self.spool}; two tags may have instance UUID {self.uuid}, "
+            "so not moving it"
+        )
+
+
+# A fresh tag load the bridge won't act on, kept on the tool until the next unload.
+TagRefusal = TagShared | TagArchived | TagInUse
