@@ -516,8 +516,9 @@ board.
   [Spoolman issue 1315](https://github.com/Donkie/Spoolman/issues/1315)
   reports a tag, written by another application, that made a Core One
   restart with a thermistor error. A tag written by the Prusa app worked.
-  Workstream 5 compares the station's image with one from the Prusa app
-  before the tag goes on a printer.
+  Workstream 5's comparison of the station's image with one from the
+  Prusa app is still to do. One station tag, for a preset material, has
+  loaded on the Core One L with no fault.
 - **The INDX upgrade is a deadline.** The Core One L becomes an INDX in a
   few months, and the INDX firmware has no tag reader. Workstream 5,
   workstream 8's live check, and the tag traces must finish before the
@@ -653,13 +654,14 @@ bridge polling:
   in Spoolman, and then the factory spool was unloaded and spool 10 loaded.
   The printer took the load from the tag.
 - The bridge logged the spool as staged, then one unload and a swap from
-  the factory spool to spool 10. It held usage for one poll while the tool
-  had no filament, then charged 119 mm and 22 mm to spool 10. It moved the
+  the factory spool to spool 10. It held usage while the tool reported no
+  filament, then charged 119 mm and 22 mm to spool 10. It moved the
   factory spool to no location, flagged neither spool, raised no UUID
-  warning, and sent the printer no write.
+  conflict, and sent the printer no write.
 
 After the load, the printer's `GET /api/v1/filament` answered this for the
-tool:
+tool, less its `index`. `boot_id` and `sensors_enabled` sit outside the
+tool's entry:
 
 ```json
 {
@@ -687,18 +689,22 @@ tool:
 Against what the station wrote:
 
 - `instance_uuid` is the tag's, which is spool 10's in Spoolman.
-- `material_uuid` is the value the codec derives from the brand name and
-  the material name. The tag stores neither UUID. There's no
-  `package_uuid`, and the tag has no GTIN.
-- The name and the three temperatures are the tag's. The tag's color is
+- `material_uuid` is the UUID the printer derived from the brand name,
+  Printed Solid, and the tag's `material_name`, Black, which the station
+  took from the filament's name. The codec derives the same value. The tag
+  stores no brand or material UUID. There's no `package_uuid`, and the tag
+  has no GTIN.
+- The name and the three temperatures equal the tag's. They also equal the
+  printer's PETG preset, so the answer doesn't tell the two apart. The tag's color is
   `1b1b1b`, and the printer reports `#181818`, which is the rounding the
   bridge's color comparison already allows for.
 - The full weight is the tag's actual full weight. The remaining weight is
   0.1 g under the full weight less the tag's consumed weight.
 
-That meets these of workstream 5's criteria: a tag the station wrote loads
-on the Core One L as a tag load, with the spool assigned first, and the
-bridge charges the spool with no flag. These are still open: the printer's
+That meets these of workstream 5's criteria: a tag the station wrote goes
+on a spool that isn't the active one, the spool is assigned and then
+loaded, it loads on the Core One L as a tag load, and the bridge charges
+the spool with no flag. These are still open: the printer's
 answer for the factory tag, the comparison with a Prusa app image of the
 same data, and whether the printer writes usage back to the tag over a
 print.
@@ -763,8 +769,9 @@ These are inferred or untested:
 - One tag the station wrote has been loaded on one printer, once, for a
   preset material. Whether the printer writes usage back to that tag over
   a print isn't checked, and neither is a load on another model. The Prusa
-  app on one Android phone has read two test tags the station wrote, and
-  Spoolman's decoder reads the codec's images. Workstream 5 is the check.
+  app on one Android phone has read one test tag the station wrote, in
+  several images, and Spoolman's decoder reads the codec's images.
+  Workstream 5 is the check.
 - What the printer does with a record in the long form isn't checked. The
   app answered "scan failed" to it on one phone, and the station doesn't
   write it.
