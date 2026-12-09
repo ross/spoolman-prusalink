@@ -28,8 +28,9 @@ device's status. The codec is written and tested against the
 specification's images, the firmware's, and Spoolman's decoder. The
 command line (workstream 4) is tested against a fake device and a real
 Spoolman. Workstream 8, the bridge assigning a spool from its tag, is
-built and tested against the simulator; its live check waits on
-workstream 5. Workstream 9 doesn't exist yet. [What isn't verified](#what-isnt-verified) says where
+built and tested against the simulator. Its live check ran in part on
+2026-12-09: checks 1, 2, 6, 7 and 8 passed, checks 3 to 5 are skipped by
+choice, and checks 9 to 11 are still to run. Workstream 9 doesn't exist yet. [What isn't verified](#what-isnt-verified) says where
 each fact comes from and what wasn't tested.
 
 ## Decisions for Ross
@@ -533,7 +534,7 @@ Each workstream ends with something that works without the next one.
 | 5 | Acceptance on the printer. | Workstream 4. A tag reader fitted to the Core One L (D12). | The station's image matches a Prusa app image of the same data in every field the printer reads. The printer reports the instance UUID that the codec derived for the factory tag. A tag the station wrote goes on a spool that isn't the active one. That spool is assigned to the tool's location and then loaded. It loads on the Core One L as a tag load, the printer tracks usage on it, and the bridge charges the spool with no flag. |
 | 6 | Assigning a scanned spool to a tool. | Workstream 4. D8. For an INDX, workstream 7 of bridge-fixes.md (D11). | A scan at the station moves the spool to a tool's location, and after the next load the bridge charges that spool and writes the printer. |
 | 7 | Upstream. | Workstream 2. D9. | The issue is answered, and the local component is removed or kept. |
-| 8 | The bridge assigns a spool from its tag (D10). | D15, answered 2026-12-08. Workstream 5's reader for a live check. | Loading a tagged spool that isn't in the tool's location moves it there, with scenario rows, tests in both suites, and the README updated. Done in both suites on 2026-12-08; of the live check, check 1 passed on 2026-12-09 and the rest are still to run, and its steps are "Tag loads" in [live-checks.md](live-checks.md#tag-loads). |
+| 8 | The bridge assigns a spool from its tag (D10). | D15, answered 2026-12-08. Workstream 5's reader for a live check. | Loading a tagged spool that isn't in the tool's location moves it there, with scenario rows, tests in both suites, and the README updated. Done in both suites on 2026-12-08; of the live check, checks 1, 2, 6, 7 and 8 passed on 2026-12-09, checks 3 to 5 are skipped by choice, and checks 9 to 11 are still to run. Its steps are "Tag loads" in [live-checks.md](live-checks.md#tag-loads). |
 | 9 | The bridge drives the station (D1). | Workstreams 2, 3, and 4. D19, D20. | With a station configured, the bridge writes a blank tag at the station for the spool that Spoolman's fields name, with scenario rows, tests in both suites, and the README and `AGENTS.md` updated. The two libraries are packaged as D20 says. With no station configured, the bridge behaves as it does today. |
 
 Workstream 5 and workstream 8's live check must finish before the INDX

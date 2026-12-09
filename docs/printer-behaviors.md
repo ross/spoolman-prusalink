@@ -427,8 +427,11 @@ sitting D's step 4; sitting A's steps 2, 3 (`F3-load-preset`, then
 sitting C's `F12-no-resume-m600` and `F12-power-panic`, where the
 printer didn't resume either time (see Disagreements).
 
-Still to record: sitting E, whose step 3 is F24 across a filament change
-with a tag. `F4c-load-factory-tag`, a factory tag's load with a slow
+Still to record: sitting E's three traces, `F4b-load-tag-after-print`,
+`F28b-load-tag-at-preview` and `F24-change-filament-tag`, whose step 3 is
+F24 across a filament change with a tag. They run with live checks 9 to 11
+in a later sitting; checks 1 to 8 ran, or were skipped, on 2026-12-09.
+`F4c-load-factory-tag`, a factory tag's load with a slow
 insertion (F4, F49), is recorded (2026-12-09, during live check 8), after a
 first recording during live check 1 was lost before it was committed. F4 and the F24 tag check, sitting A's steps 5 and 7, are
 recorded together as `F4-load-tag` (2026-12-08): a menu unload of

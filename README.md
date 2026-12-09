@@ -858,9 +858,12 @@ reads it back, and refuses a tag that isn't blank unless you pass
   the output says so.
 - On a printer with a tag reader, the bridge assigns a spool from its tag
   when you load it (see [Loading a tagged spool](#loading-a-tagged-spool)).
-  That's tested against the simulator. On a Core One L, an assignment
-  from the tag of a spool on a shelf has run once, with the spool charged
-  and no flag; the other cases haven't run on the printer yet.
+  That's tested against the simulator. On a Core One L these cases have
+  run once each: an assignment from a shelf, the refusal of an archived
+  spool's tag, a reload whose spool is kept while another is moved in
+  beside it, a reload of a spool moved out of the location, and a reload
+  that confirms the same spool. Tag loads around a print haven't run on
+  the printer yet.
 - The station doesn't keep the tag's consumed weight and Spoolman's used
   weight in step. Each is copied once: from the tag by `import`, and to the
   tag by `write`. Write the tag again after you change the spool's name,
