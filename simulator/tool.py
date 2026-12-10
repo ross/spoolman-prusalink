@@ -436,7 +436,7 @@ class UnloadProcess:
     """An unload: its steps, spread evenly over its duration, after `wait` seconds with
     nothing moving. A planned step counts whole when it comes up (`LoadStep.planned`). It
     ends when the time is up, with every step run. A menu unload has no wait; a filament
-    change's a filament change's waits while the head finishes its moves and parks."""
+    change's waits while the head finishes its moves and parks."""
 
     steps: list[LoadStep]
     remaining: float  # seconds
