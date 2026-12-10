@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 from pathlib import Path
 
 import pytest
@@ -188,6 +189,48 @@ def test_compare_places_a_poll_that_saw_the_counter_step_back():
     assert trace.compare(live, trace.signature(fine), gap=1.0) == []
     flat = [sample(i * 0.25, "IDLE", 100, PLA) for i in range(5)]
     assert trace.compare(live, trace.signature(flat), gap=1.0) != []
+
+
+def fits(dirs: list[str], reach: set[int], d: str, lenient: bool, lo: int, hi: int) -> set[int]:
+    """`_Movement.after()` by its definition, one place and one p at a time."""
+    out = set()
+    for place in range(lo, hi):
+        for p in reach:
+            if p >= place:
+                continue
+            moved = dirs[p + 1 : place + 1]
+            up = any(x in "+±" for x in moved)
+            down = any(x in "-±" for x in moved)
+            want = {"0": (False, False), "+": (True, False)}.get(d, (False, True))
+            if lenient or (up, down) == want:
+                out.add(place)
+    return out
+
+
+def test_movement_after_matches_its_definition():
+    rng = random.Random(7)
+    for _ in range(3000):
+        dirs, x = [], "0"
+        for _ in range(rng.randint(0, 14)):
+            x = rng.choice("00+-±") if rng.random() < 0.4 else x
+            dirs.append(x)
+        n = len(dirs)
+        reach = {p for p in range(-1, n) if rng.random() < 0.3} or {-1}
+        lo = rng.randint(0, n)
+        hi = rng.randint(lo, n)
+        d = rng.choice("0+-±")
+        lenient = rng.random() < 0.15
+        runs: list[tuple[int, int]] = []
+        for p in sorted(reach):
+            if runs and runs[-1][1] == p - 1:
+                runs[-1] = (runs[-1][0], p)
+            else:
+                runs.append((p, p))
+        got = trace._Movement(dirs).after(runs, d, lenient, lo, hi)
+        assert {p for a, b in got for p in range(a, b + 1)} == fits(dirs, reach, d, lenient, lo, hi)
+        # As sorted, disjoint runs that don't touch.
+        assert all(a <= b for a, b in got)
+        assert all(b + 1 < c for (_, b), (c, _) in zip(got, got[1:], strict=False))
 
 
 def test_cli_prints_marks(tmp_path, capsys):

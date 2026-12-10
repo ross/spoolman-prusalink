@@ -817,7 +817,7 @@ async def test_x14_printer_renamed(world: World, caplog: pytest.LogCaptureFixtur
     assert [(r["printer"], r["spool_id"], r["failed"], r.get("held")) for r in failed] == [
         (IT, c, "404", None)
     ]
-    # 19, the unload's ram 21.85 (1040.85), then LOADS["8.1.0"], 116.85: 1157.70.
+    # 20, the unload's ram 21.85 (1041.85), then LOADS["8.1.0"], 116.85: 1158.70.
     assert logged(caplog, logging.ERROR, f"Spoolman rejected a +117 mm charge to spool {c}")
     # The old name's eviction never runs, and its state stays in the database.
     assert await w.spoolman.location(a) == it.location
