@@ -21,6 +21,7 @@ change, a new boot or a new job ID is cumulative, so the printer would have show
 from __future__ import annotations
 
 import json
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -641,42 +642,98 @@ def _missed_runs(
     return []
 
 
+class _Movement:
+    """The simulator's movement sample by sample, for placing the live samples among them.
+
+    A place is a simulator sample's position; -1 stands before the first. A set of places
+    is a sorted list of disjoint runs, each its first and last place.
+    """
+
+    def __init__(self, dirs: list[str]) -> None:
+        self.dirs = dirs
+        n = len(dirs)
+        # Where the last sample that moved up, down, or at all sits at or before i.
+        self.last_plus, self.last_minus, self.last_move = [-1] * n, [-1] * n, [-1] * n
+        for i, d in enumerate(dirs):
+            self.last_plus[i] = i if d in "+±" else (self.last_plus[i - 1] if i else -1)
+            self.last_minus[i] = i if d in "-±" else (self.last_minus[i - 1] if i else -1)
+            self.last_move[i] = i if d != "0" else (self.last_move[i - 1] if i else -1)
+        # Where each run of samples with the same movement starts, and the end.
+        self.runs = [i for i in range(n) if not i or dirs[i] != dirs[i - 1]] + [n]
+
+    def after(
+        self, reach: list[tuple[int, int]], d: str, lenient: bool, lo: int, hi: int
+    ) -> list[tuple[int, int]]:
+        """The places from `lo` to `hi - 1` a live sample that saw `d` may sit, when the
+        sample before it may sit in `reach`: those with a place p in `reach` before them
+        such that the simulator's movement over (p, place] is exactly `d`, or any
+        movement when `lenient`.
+
+        For a place i, the fitting p are those from a to b, where a is the last sample at
+        or before i that moved the wrong way (or at all, for no movement; -1 when
+        `lenient`) and b is one before the last that moved the right way (or i - 1).
+        Within a run of samples
+        with the same movement, a is the same for every place or is the place itself,
+        which fits nothing, and b is the same or is i - 1. So a run's places fit all or
+        none, or from one past the first p at or after a. That makes each live sample's
+        cost the number of runs in its stretch, times a search of `reach`.
+        """
+        ends = [e for _, e in reach]
+        out: list[tuple[int, int]] = []
+        lo = max(lo, reach[0][0] + 1)  # every fitting p comes before the place
+        k = max(bisect_right(self.runs, lo) - 1, 0)
+        while k + 1 < len(self.runs) and self.runs[k] < hi:
+            first, last = max(self.runs[k], lo), min(self.runs[k + 1], hi) - 1
+            x = self.dirs[first]
+            k += 1
+            b = None  # None for i - 1; otherwise the same for the whole run
+            if lenient:
+                a = -1
+            elif d == "0":
+                if x != "0":
+                    continue
+                a = self.last_move[first]
+            elif d == "+":
+                if x in "-±":
+                    continue
+                a = self.last_minus[first]
+                b = None if x == "+" else self.last_plus[first] - 1
+            else:  # d == "-": a sample's direction is never "±"
+                if x in "+±":
+                    continue
+                a = self.last_plus[first]
+                b = None if x == "-" else self.last_minus[first] - 1
+            if a > ends[-1]:
+                break  # a only grows with the place, so no later run fits either
+            j = bisect_left(ends, a)
+            p = max(a, reach[j][0])  # the first place in reach at or after a
+            if b is None:
+                first = max(first, p + 1)
+            elif p > b:
+                continue
+            if first > last:
+                continue
+            if out and out[-1][1] == first - 1:
+                out[-1] = (out[-1][0], last)
+            else:
+                out.append((first, last))
+        return out
+
+
 def _coarsening(live: list[Step], sim: list[Step], spans: list[tuple[int, int]]) -> list[str]:
     """Problems placing the live samples among the simulator's; see `compare()`.
 
     Dynamic programming over (live sample, simulator sample): a live sample may sit at a
     simulator sample within its step's stretch if some placement of the sample before it
-    leaves exactly its movement in between. Prefix counts of moving simulator samples
-    make each step a range query. A blind sample followed in the same boot by one that
-    saw the counter is skipped, so that one is measured from the last sighting.
+    leaves exactly its movement in between. `_Movement.after()` takes each live sample
+    from the places the one before it may sit to the places it may. A blind sample
+    followed in the same boot by one that saw the counter is skipped, so that one is
+    measured from the last sighting.
     """
-    dirs = [d for st in sim for d in st.dirs]
-    n = len(dirs)
-    plus = [0] * (n + 1)  # plus[i]: moving-up samples among the first i
-    minus = [0] * (n + 1)
-    for i, d in enumerate(dirs):
-        plus[i + 1] = plus[i] + (d in "+±")
-        minus[i + 1] = minus[i] + (d in "-±")
-    # Where the last sample that moved up, down, or at all sits at or before i.
-    last_plus, last_minus, last_move = [-1] * n, [-1] * n, [-1] * n
-    for i, d in enumerate(dirs):
-        last_plus[i] = i if d in "+±" else (last_plus[i - 1] if i else -1)
-        last_minus[i] = i if d in "-±" else (last_minus[i - 1] if i else -1)
-        last_move[i] = i if d != "0" else (last_move[i - 1] if i else -1)
+    movement = _Movement([d for st in sim for d in st.dirs])
     starts = [0]
     for st in sim:
         starts.append(starts[-1] + st.samples)
-
-    def bounds(d: str, lenient: bool, i: int) -> tuple[int, int]:
-        """The places (inclusive, as positions; -1 is before the first) the previous live
-        sample may sit so that the simulator's movement over (prev, i] is exactly `d`."""
-        if lenient:
-            return -1, i - 1
-        if d == "0":
-            return last_move[i], i - 1
-        if d == "+":
-            return last_minus[i], last_plus[i] - 1
-        return last_plus[i], last_minus[i] - 1  # d == "-": a sample's direction is never "±"
 
     flat = [(i, k) for i, st in enumerate(live) for k in range(st.samples)]
     # A blind sample is skipped when the next sample that saw the counter is in the same
@@ -703,9 +760,7 @@ def _coarsening(live: list[Step], sim: list[Step], spans: list[tuple[int, int]])
         (a, spans[i + 1][1] if st.is_event() and i + 1 < len(live) else b)
         for i, (st, (a, b)) in enumerate(zip(live, spans, strict=True))
     ]
-    # reach[p + 1] says whether the previous live sample may sit at position p (-1..n-1).
-    reach = [False] * (n + 1)
-    reach[0] = True
+    reach = [(-1, -1)]  # the places the previous live sample may sit
     for f in placed:
         i, k = flat[f]
         step = live[i]
@@ -715,16 +770,8 @@ def _coarsening(live: list[Step], sim: list[Step], spans: list[tuple[int, int]])
         # the simulator may not move after it.
         if f + 1 == len(flat):
             lo = max(lo, hi - 1)
-        prefix = [0] * (n + 2)
-        for p in range(n + 1):
-            prefix[p + 1] = prefix[p] + reach[p]
-        nxt = [False] * (n + 1)
-        for pos in range(lo, hi):
-            a, b = bounds(d, lenient[f], pos)
-            a, b = max(a, -1), min(b, pos - 1)
-            if a <= b and prefix[b + 2] - prefix[a + 1] > 0:
-                nxt[pos + 1] = True
-        if not any(nxt):
+        reach = movement.after(reach, d, lenient[f], lo, hi)
+        if not reach:
             saw = {"0": "no movement", "+": "movement up", "-": "movement down"}.get(
                 d, "movement both ways"
             )
@@ -743,7 +790,6 @@ def _coarsening(live: list[Step], sim: list[Step], spans: list[tuple[int, int]])
                     " polls there)"
                 )
             return [problem]
-        reach = nxt
     return []
 
 

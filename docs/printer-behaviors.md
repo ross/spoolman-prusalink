@@ -742,6 +742,4 @@ does and how often it happens, as the old live-check ranks had it:
    recorded as `F4-load-tag` (2026-12-08), and the simulator reproduces its tag
    load, the autoload, since the same day (see Disagreements). In the simulator:
    the integration station keeps `vents_seconds` at 0, so the bridge's
-   suites never see the vent move (BF30); and the F5 replay's polling checks
-   doubled the unit suite's time, mostly in `simulator/trace.py`'s
-   comparison.
+   suites never see the vent move (BF30).
