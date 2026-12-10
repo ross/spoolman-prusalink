@@ -1113,7 +1113,7 @@ def _bitset(expr: str) -> int:
 ALL_TOOLS = "all"
 _ALL_TOOLS = re.compile(r"\(\s*\(\s*1\s*<<\s*PhysicalToolIndex::count\s*\)\s*-\s*1\s*\)")
 _HIGH_FLOW_LINE = re.compile(
-    r"[^\n]*\b(?:nozzle_is_high_flow|change_extended_printer_type)\b[^\n]*"
+    r"[^\n]*(?:nozzle_is_high_flow|\bchange_extended_printer_type)\b[^\n]*"
 )
 _FIRST_RUN_BLOCK = re.compile(
     r"\bif\s*\(\s*is_first_run\s*\|\|\s*force_default_hw_config\.get\(\)\s*\)\s*\{"
@@ -1170,6 +1170,8 @@ def first_run_high_flow(text: str, macros: Macros) -> tuple[tuple[str, str | int
         found = list(_FIRST_RUN_BLOCK.finditer(body))
         if len(found) != 1:
             raise ValueError(f"{len(found)} first-run blocks in perform_config_check")
+        if _scope_at(body, found[0].start()) != ["line"]:
+            raise ValueError("the first-run block in perform_config_check is inside an #if")
         start = found[0].end()
         end = _closing_brace(body, start - 1)
         outside = body[:start] + body[end:]

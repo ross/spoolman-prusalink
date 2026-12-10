@@ -798,6 +798,20 @@ def first_run(block, after=""):
             "can't read 'ALL'",
         ),
         (
+            first_run("        set_nozzle_is_high_flow(PhysicalToolIndex(0), true);"),
+            "can't read 'set_nozzle_is_high_flow",
+        ),
+        (
+            "void CurrentStore::perform_config_check() {\n"
+            "#if A()\n"
+            "    if (is_first_run || force_default_hw_config.get()) {\n"
+            "        nozzle_is_high_flow.set(1);\n"
+            "    }\n"
+            "#endif\n"
+            "}\n",
+            "the first-run block in perform_config_check is inside an #if",
+        ),
+        (
             first_run("        nozzle_is_high_flow.apply([](auto &i) { i.set(0, true); });"),
             "can't read 'nozzle_is_high_flow.apply",
         ),
@@ -876,6 +890,10 @@ def test_variant_high_flow_reads_numbers_both_ways():
             "2 lines name the high-flow setting",
         ),
         (variant(FLAG + "    store.nozzle_is_high_flow.set(0);"), "can't read 'store"),
+        (
+            variant(FLAG + "    set_nozzle_is_high_flow(PhysicalToolIndex(0), true);"),
+            "can't read 'set_nozzle_is_high_flow",
+        ),
         (
             variant("    store.nozzle_is_high_flow.set(is_s ? 1 : 0);"),
             "can't read what is_s is",
