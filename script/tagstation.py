@@ -15,9 +15,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-import httpx
-
-from spoolman_prusalink.errors import ServiceError
+from spoolman_prusalink.errors import BadURL, ServiceError
 from spoolman_prusalink.openprinttag import TagError
 from spoolman_prusalink.spoolman import Spoolman
 from spoolman_prusalink.tagfields import CannotTag
@@ -108,7 +106,7 @@ async def step(station: TagStation, args: argparse.Namespace) -> bool:
     field = setting(args.uuid_field, FIELD_ENV, "--uuid-field", "UUID field")
     try:
         spoolman = Spoolman(url, uuid_field=field)
-    except httpx.InvalidURL as e:
+    except BadURL as e:
         sys.exit(f"The Spoolman URL {url!r} isn't valid ({e}): fix --spoolman-url or {URL_ENV}.")
     try:
         steps = TagSteps(station, spoolman, asker(args.yes))
