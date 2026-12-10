@@ -303,9 +303,10 @@ def test_a_tag_with_weights_reports_them_from_after_the_purge():
     sim.tick(60)
     p.extrude(0, 1000)
     used = int(tool0(p).extruded) - int(read)
-    assert used == 986  # the extrusion past the auto-retract's gap, at the feed ratio
-    # 1.27 g/cm3 reads 405.8 here, where the default 1.24 would read 405.9.
-    assert tag()["remaining_weight"] == round(408.8 - used * grams_per_mm, 1) == 405.8
+    # The auto-retract's 23 and the deretract's 15 at the feed ratio, then the 1000 dialed.
+    assert used == 1036
+    # 1.27 g/cm3 reads 405.6 here, where the default 1.24 would read 405.7.
+    assert tag()["remaining_weight"] == round(408.8 - used * grams_per_mm, 1) == 405.6
 
     # The bridge's write starts the type afresh, which drops the tag's link.
     sync.apply(p, gcode.parse('M865 X R N"PETG" L0'))
@@ -479,11 +480,61 @@ def test_extrude_fills_gap_then_counts_and_retract_clamps():
     sim, p = make()
     p.retract(0, 100)
     assert tool0(p).path.gap == 40
-    p.extrude(0, 50)  # 40 refill the gap, (50 - 40) * 0.95 counts
-    assert tool0(p).path.gap == 0 and tool0(p).extruded == pytest.approx(9.5)
+    p.extrude(0, 50)  # 50 / 0.95 commanded: 40 refill the gap, (50 / 0.95 - 40) * 0.95 counts
+    assert tool0(p).path.gap == 0 and tool0(p).extruded == pytest.approx(12)
     p.start_print(PrintSpec([Segment(0, 10)]))
     with pytest.raises(Busy):
         p.extrude(0, 5)
+
+
+# Move E scales by 1 / the feed ratio (`ScreenMenuMove::plan_moves`), so past the gap it
+# counts the mm dialed.
+
+
+@pytest.mark.parametrize("model", ["8.1.0", "8.10.0", "2.1.0"])  # Core One L, INDX, MINI
+def test_move_e_counts_the_mm_dialed(model):
+    sim, p = make(model)
+    p.extrude(0, 20)
+    assert tool0(p).extruded == pytest.approx(20)
+    assert "extrude T0 20 mm: extruded 20" in [e.text for e in sim.events]
+
+
+def test_move_e_on_indx_moves_and_counts_only_the_picked_tool():
+    sim, p = make("8.10.0", [loaded(0), loaded(1)])
+    p.select_tool(1)
+    p.extrude(1, 20)
+    assert (p.tools[0].extruded, p.tools[1].extruded) == (0, pytest.approx(20))
+
+
+def test_move_e_retract_then_feed_counts_as_traced():
+    # F11 on the Core One L: +20 counted 20, -10 counted 0, and +20 counted 10. The -10
+    # commands 10 / 0.95, which the +20's 20 / 0.95 refill before the rest counts.
+    sim, p = make("8.1.0")
+    p.extrude(0, 20)
+    p.retract(0, 10)
+    assert tool0(p).path.gap == pytest.approx(10 / 0.95)
+    assert tool0(p).extruded == pytest.approx(20)
+    assert "retract T0 10 mm: gap 10.5263" in [e.text for e in sim.events]
+    p.extrude(0, 20)
+    assert tool0(p).extruded == pytest.approx(30)
+
+
+@pytest.mark.parametrize("ratio", [0.9, 1.0])
+def test_move_e_follows_the_feed_ratio_setting(ratio):
+    # The setting stands for stored steps per mm, which the menu reads too.
+    sim, p = make("8.1.0", feed_ratio=ratio)
+    p.retract(0, 10)
+    assert tool0(p).path.gap == pytest.approx(10 / ratio)
+    p.extrude(0, 30)
+    assert tool0(p).extruded == pytest.approx(20)
+
+
+def test_move_e_with_a_feed_ratio_of_0_moves_unscaled_and_counts_nothing():
+    sim, p = make("8.1.0", feed_ratio=0)
+    p.retract(0, 10)
+    assert tool0(p).path.gap == 10
+    p.extrude(0, 30)
+    assert tool0(p).path.gap == 0 and tool0(p).extruded == 0
 
 
 # Prints.

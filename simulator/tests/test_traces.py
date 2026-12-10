@@ -446,9 +446,11 @@ def f10c_sync_job_rewrite_idle(rec: Recorder) -> None:
 
 
 def f11_manual_extrude(rec: Recorder) -> None:
-    """Move E +20, -10 and +20, which counts only the 10 past the gap, then Purge Filament.
-    Move E plans its moves while the knob turns (`ScreenMenuMove::plan_moves`), so each
-    +20 moved over two polls on the printer, and the replay feeds it in two parts."""
+    """Move E +20, -10 and +20, then Purge Filament. Move E scales each move by 1 / the
+    feed ratio (`ScreenMenuMove::plan_moves`), so the first +20 counts 20, the -10 opens a
+    gap of 10.53 commanded, and the second +20 refills it and counts 10, as on the printer.
+    Move E plans its moves while the knob turns, so each +20 moved over two polls on the
+    printer, and the replay feeds it in two parts."""
     rec.advance(LEAD)
     rec.printer.extrude(0, 5)
     rec.advance(1.0)
@@ -456,7 +458,7 @@ def f11_manual_extrude(rec: Recorder) -> None:
     rec.advance(2.0)
     rec.printer.retract(0, 10)
     rec.advance(2.0)
-    rec.printer.extrude(0, 14)  # 10 refill the gap
+    rec.printer.extrude(0, 14)  # 10.53 of its 14.74 commanded refill the gap, 4 count
     rec.advance(1.0)
     rec.printer.extrude(0, 6)
     rec.advance(2.0)

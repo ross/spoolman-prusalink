@@ -59,8 +59,8 @@ def test_turning_the_mmu_off_with_filament_in_the_extruder_keeps_slot_0():
     sim, p = make_mmu(types={0: PLA, 2: PETG}, slot=2)
     p.set_mmu(False)
     assert p.tools[0].material.name == "PLA" and p.tools[0].unload_count == 0
-    p.extrude(0, 10)
-    assert p.tools[0].extruded == pytest.approx(10 * p.feed_ratio)
+    p.extrude(0, 10)  # Move E counts the mm dialed
+    assert p.tools[0].extruded == pytest.approx(10)
     assert p.tools[2].extruded == 0
 
 
@@ -129,14 +129,14 @@ def test_moves_count_on_slot_0_while_the_mmu_connects():
     sim, p = make_mmu(types={0: PLA, 2: PETG}, slot=2, mmu_connect_seconds=2)
     p.reboot()
     p.extrude(2, 10)  # slot 2's filament moves, slot 0 is charged (BF17)
-    assert p.tools[0].extruded == pytest.approx(10 * p.feed_ratio)
+    assert p.tools[0].extruded == pytest.approx(10)
     assert p.tools[2].extruded == 0
     assert prusalink.status(p)["printer"]["flow"] == 100
 
 
 def test_moves_with_no_slot_selected_count_nothing_and_freeze_the_gap():
     sim, p = make_mmu(types={0: PLA, 2: PETG}, slot=2, mmu_connect_seconds=0)
-    p.retract(2, 15)
+    p.retract(2, 15 * 0.95)  # commands 15
     assert p.mmu.path.gap == 15
     p.reboot()
     assert p.mmu.active and p.selected_tool is None
@@ -151,8 +151,8 @@ def test_moves_with_no_slot_selected_count_nothing_and_freeze_the_gap():
 def test_moves_count_on_the_selected_slot():
     sim, p = make_mmu(types={0: PLA, 2: PETG}, slot=2)
     p.retract(2, 5)
-    p.extrude(2, 15)
-    assert p.tools[2].extruded == pytest.approx(10 * p.feed_ratio)
+    p.extrude(2, 15)  # the 5 dialed back refill the gap, and the other 10 count
+    assert p.tools[2].extruded == pytest.approx(10)
     assert p.tools[0].extruded == 0
     assert prusalink.status(p)["printer"]["flow"] == 100
 

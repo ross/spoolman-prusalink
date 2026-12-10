@@ -53,6 +53,12 @@ def counted(p, action) -> float:
     return (p.tools[0].extruded - before) / ratio(p.model.code)
 
 
+def move_e(p, mm: float) -> float:
+    """The mm a menu Move E of `mm` commands: the menu scales it by 1 / the ratio, so past
+    the gap it counts `mm` (`ScreenMenuMove::plan_moves`)."""
+    return mm / ratio(p.model.code)
+
+
 def tracker(p) -> tuple[float, bool, float | None]:
     t = p.tools[0]
     return t.path.gap, t.path.gap_valid, t.path.auto_retracted
@@ -105,17 +111,17 @@ def test_an_idle_load_on_indx_auto_retracts_after_the_cleaners_purge():
 def test_the_first_extrude_after_a_nextruder_load_counts_15_more(model):
     sim, p = idle_loaded(model)
     # The 55 mm deretract refills the 40 mm gap and counts 15 (gap 0, nothing stored);
-    # then the 10 mm extrude counts.
-    assert counted(p, lambda: p.extrude(0, 10)) == pytest.approx(15 + 10)
+    # then the 10 mm Move E counts.
+    assert counted(p, lambda: p.extrude(0, 10)) == pytest.approx(15 + move_e(p, 10))
     assert tracker(p) == (0, True, 0)
-    assert counted(p, lambda: p.extrude(0, 10)) == pytest.approx(10)  # only once
+    assert counted(p, lambda: p.extrude(0, 10)) == pytest.approx(move_e(p, 10))  # only once
 
 
 def test_the_first_extrude_after_an_indx_load_counts_nothing_more():
     sim, p = idle_loaded("8.10.0")
     p.select_tool(0)  # the load docked it
-    # The 8 mm deretract refills the 8 mm gap (gap 0); then the 10 mm extrude counts.
-    assert counted(p, lambda: p.extrude(0, 10)) == pytest.approx(10)
+    # The 8 mm deretract refills the 8 mm gap (gap 0); then the 10 mm Move E counts.
+    assert counted(p, lambda: p.extrude(0, 10)) == pytest.approx(move_e(p, 10))
     assert tracker(p) == (0, True, 0)
 
 
@@ -264,7 +270,7 @@ def test_a_change_with_the_tracker_lost_resumes_at_gap_0(lost):
     else:
         p.retract(0, 10)
         p.reboot()  # nothing stored: gap 0, but not valid until a feed reaches 0
-        p.retract(0, 10)  # gap 10, still not valid
+        p.retract(0, 10)  # gap 10.5, still not valid
     p.start_print(PrintSpec([Segment(0, 100)], preheat_s=5))
     sim.tick(0.8 + 1)
     assert p.job.phase is not JobPhase.RETURN and p.job.restore is None
@@ -358,22 +364,22 @@ def test_a_sync_job_counts_only_on_a_tool_that_fed_since_its_auto_retract():
 
 
 @pytest.mark.parametrize(
-    ("model", "boot", "extrude"),
+    ("model", "boot", "deretracted"),
     [
         # 55 stored: the gap clamps to the 40 mm limit, so the tracker doesn't trust it.
-        # The extrude's deretract feeds 55: 15 count, then 10.
-        ("8.1.0", (40, False, 55), 15 + 10),
-        # 8 stored: gap 8, valid. The deretract refills it; the 10 count.
-        ("8.10.0", (8, True, 8), 10),
+        # The Move E's deretract feeds 55: 15 count, then the Move E's.
+        ("8.1.0", (40, False, 55), 15),
+        # 8 stored: gap 8, valid. The deretract refills it; the Move E's count.
+        ("8.10.0", (8, True, 8), 0),
     ],
 )
-def test_a_boot_hands_the_stored_distance_to_the_tracker(model, boot, extrude):
+def test_a_boot_hands_the_stored_distance_to_the_tracker(model, boot, deretracted):
     sim, p = idle_loaded(model)
     p.reboot()
     assert tracker(p) == boot
     if p.selected_tool is None:
         p.select_tool(0)  # INDX docked it after the load
-    assert counted(p, lambda: p.extrude(0, 10)) == pytest.approx(extrude)
+    assert counted(p, lambda: p.extrude(0, 10)) == pytest.approx(deretracted + move_e(p, 10))
 
 
 def test_a_boot_after_an_extrude_and_after_a_retract():
@@ -385,7 +391,7 @@ def test_a_boot_after_an_extrude_and_after_a_retract():
     p.reboot()  # nothing stored: gap 0, not valid
     assert tracker(p) == (0, False, None)
     # Gap 0 counts every mm, valid or not.
-    assert counted(p, lambda: p.extrude(0, 10)) == pytest.approx(10)
+    assert counted(p, lambda: p.extrude(0, 10)) == pytest.approx(move_e(p, 10))
     assert tracker(p) == (0, True, None)
 
 
@@ -414,7 +420,7 @@ def test_auto_retract_off():
     assert tracker(p) == (8, True, 8)
     sim.advance(5)
     # The next forward move feeds the 8 back, then counts.
-    assert counted(p, lambda: p.extrude(0, 10)) == pytest.approx(10)
+    assert counted(p, lambda: p.extrude(0, 10)) == pytest.approx(move_e(p, 10))
 
 
 @pytest.mark.parametrize("model", ["5.1.0", "2.1.0"])

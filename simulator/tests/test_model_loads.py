@@ -205,16 +205,18 @@ def test_the_load_purge_override_wins_over_the_setting():
 
 def test_manual_moves_count_past_the_gap_and_retracts_stop_at_its_limit():
     sim, p = make("8.10.0", [loaded(0, PLA)])
+    # Move E commands the mm dialed over the ratio, and the gap keeps commanded mm.
     p.retract(0, 5)
     p.retract(0, 5)
-    assert p.tools[0].path.gap == 10
+    assert p.tools[0].path.gap == pytest.approx(10 / INDX_RATIO)
     p.extrude(0, 4)  # inside the gap: nothing counts
-    assert (p.tools[0].path.gap, p.tools[0].extruded) == (6, 0)
+    assert p.tools[0].path.gap == pytest.approx(6 / INDX_RATIO)
+    assert p.tools[0].extruded == 0
     p.retract(0, 100)  # the gap stops at INDX's 27 mm
     assert p.tools[0].path.gap == 27
-    p.extrude(0, 30)  # 27 refill it, 3 count
+    p.extrude(0, 30)  # 27 commanded refill it, and the rest counts
     assert p.tools[0].path.gap == 0
-    assert p.tools[0].extruded == pytest.approx(3 * INDX_RATIO)
+    assert p.tools[0].extruded == pytest.approx(30 - 27 * INDX_RATIO)
 
 
 def test_purge_filament_purges_and_auto_retracts_with_the_type_kept():
@@ -327,7 +329,7 @@ def test_a_reload_during_a_print_on_the_ix():
 def test_a_reload_resumes_at_the_gap_the_runout_found():
     # The change ends after the head returns; hold the return open to see the reload's end.
     sim, p = make("1.4.1", [loaded(0, PLA)], change_return_seconds=10)
-    p.retract(0, 10)
+    p.retract(0, 9.5)  # commands 10: gap 10
     p.start_print(PrintSpec([Segment(0, 100)], preheat_s=0))
     sim.tick(0.8 + 1)  # 5 mm printed into the 10 mm gap: gap 5, nothing counts
     assert (p.tools[0].path.gap, p.tools[0].extruded) == (5, 0)
@@ -356,7 +358,7 @@ def test_a_reload_resumes_at_the_gap_the_runout_found():
 
 def test_a_reload_in_the_preheat_resumes_at_its_gap():
     sim, p = make("1.4.1", [loaded(0, PLA)])
-    p.retract(0, 10)
+    p.retract(0, 9.5)  # commands 10: gap 10
     p.start_print(PrintSpec([Segment(0, 100)], preheat_s=5))
     sim.tick(0.8 + 1)
     assert p.job.phase is JobPhase.PREHEAT
@@ -374,7 +376,7 @@ def test_a_reload_in_the_preheat_resumes_at_its_gap():
 def test_a_power_loss_after_a_reload_drops_the_restore():
     # The cut comes while the head is still returning, before the change's end restores.
     sim, p = make("1.4.1", [loaded(0, PLA)], change_return_seconds=10)
-    p.retract(0, 10)
+    p.retract(0, 9.5)  # commands 10: gap 10
     p.start_print(PrintSpec([Segment(0, 100)], preheat_s=0))
     sim.tick(0.8 + 1)
     p.runout(0)  # at gap 5

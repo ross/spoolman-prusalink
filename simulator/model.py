@@ -1999,14 +1999,32 @@ class SimPrinter:
         self._check_move(t)
         return t, mm
 
+    def _dialed(self, mm: float) -> float:
+        """The E a menu Move E of `mm` commands: `mm` times the calibrated steps per mm over
+        the stored ones (`ScreenMenuMove::plan_moves`, `src/gui/screen_menu_move.cpp:
+        206-210`), which is `mm` over the feed ratio. The tracker counts the commanded mm
+        times the same ratio (`_count`), so a move past the gap counts the mm dialed. Only
+        the menu scales: print files, loads, purges, ramming and the auto-retract are G-code
+        or firmware moves, which it leaves unscaled.
+
+        A `feed_ratio` setting of 0 stands for an extruder whose tracker counts nothing, which
+        no firmware's steps per mm give; the menu would divide by zero, so the move commands
+        `mm` unscaled and still counts nothing, as before Move E was scaled.
+        """
+        ratio = self.feed_ratio
+        return mm / ratio if ratio else mm
+
     def extrude(self, tool: int, mm: float) -> None:
+        """Move E forward `mm` on `tool`, as dialed in the menu (`_dialed`)."""
         t, mm = self._manual_move(tool, mm)
-        self._track(t, mm)
+        self._track(t, self._dialed(mm))
         self._log("action", f"extrude T{tool} {mm:g} mm: extruded {int(t.extruded)}")
 
     def retract(self, tool: int, mm: float) -> None:
+        """Move E back `mm` on `tool`, as dialed in the menu (`_dialed`). The gap grows by
+        the commanded mm, which on a Nextruder is more than `mm`."""
         t, mm = self._manual_move(tool, mm)
-        self._track(t, -mm)
+        self._track(t, -self._dialed(mm))
         self._log("action", f"retract T{tool} {mm:g} mm: gap {t.path.gap:g}")
 
     def select_tool(self, tool: int) -> None:
