@@ -591,6 +591,26 @@ namespace config_store_ns::defaults {
 } // namespace config_store_ns::defaults
 """
 
+# extended_printer_type.cpp, trimmed to the XL's part of `change_extended_printer_type`.
+EXTENDED_PRINTER_TYPE_CPP = """\
+void change_extended_printer_type(PrinterModel new_model, [[maybe_unused]] ChangeExtendedPrinterTypeMode mode) {
+    auto &store = config_store();
+
+    #if PRINTER_IS_PRUSA_XL()
+    const bool is_xls = (new_model == PrinterModel::xls);
+    {
+        auto transaction = store.get_backend().transaction_guard();
+
+        // XLS ships with HF nozzles, XL did not
+        store.nozzle_is_high_flow.set(is_xls ? ((1 << PhysicalToolIndex::count) - 1) : 0);
+
+        // XLS ships with the nozzle cleaner as well
+        store.nozzle_cleaner_lite_installed.set(is_xls);
+    }
+    #endif
+}
+"""  # noqa: E501 (verbatim firmware lines)
+
 # The configuration excerpts. A backslash at the end of a line here only wraps a long
 # firmware line; one the firmware has is written `\\`.
 
@@ -7260,6 +7280,7 @@ FILES = {
     read.ALIASES_FILE: DATA_UTILS_CPP,
     read.TRACKER_FILE: TRACKER_HPP,
     read.DEFAULTS_FILE: DEFAULTS_HPP,
+    "src/common/extended_printer_type.cpp": EXTENDED_PRINTER_TYPE_CPP,
     read.CONFIGURATION_FILE: CONFIGURATION_H,
     read.ADVANCED_FILE: CONFIGURATION_ADV_H,
     read.RAMMING_CMAKE_FILE: RAMMING_CMAKE,

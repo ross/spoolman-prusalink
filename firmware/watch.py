@@ -49,6 +49,7 @@ class Watched:
 # The upstream commit most fingerprints were read at.
 UPSTREAM_7D8BF685 = "7d8bf6858b363c453c0617bceab5e66997d8fc25"
 UPSTREAM_B1043D68 = "b1043d68be188ad27ea72a14e160140e30e589f0"
+UPSTREAM_7D9A6F1E = "7d9a6f1e13e723d64ddd2cb475d33060731418a8"
 
 # The regions the copies come from. Each row's commit is the one its region was last read
 # at, not the last one checked: a region whose text is the same at a newer commit stays as
@@ -1487,6 +1488,17 @@ WATCHED = (
         "SimTool.clear_type in simulator/tool.py and _read_tag and boot in simulator/model.py",
         "fec1d321e53fff8b",
         UPSTREAM_7D8BF685,
+    ),
+    # The XL build's default is no high-flow nozzle, which the check compares, but its
+    # detection of an XLS sets one on every tool.
+    Watched(
+        "the XLS's high-flow nozzles",
+        "src/common/extended_printer_type.cpp",
+        "statement",
+        "store.nozzle_is_high_flow.set(is_xls",
+        "high_flow on the 3.1.1 model in simulator/model.py",
+        "8c54796514def89f",
+        UPSTREAM_7D9A6F1E,
     ),
 )
 

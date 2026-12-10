@@ -863,6 +863,16 @@ class Expected:
 # match a difference: one that no longer occurs fails the check, so the list stays honest.
 EXPECTED = (
     Expected(
+        "simulator MODELS",
+        "3.1.1",
+        None,
+        "high_flow",
+        "permanent: the XL build defaults to none, but sets every tool's nozzle to high flow"
+        " when it detects an XLS (the WATCHED row 'the XLS's high-flow nozzles')",
+        False,
+        True,
+    ),
+    Expected(
         "bridge PRESETS",
         None,
         "PPS",

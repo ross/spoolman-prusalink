@@ -1477,8 +1477,8 @@ def test_a_snapshot_keeps_the_checks_and_the_question():
 
 
 # `nozzle_is_high_flow` in `config_store/defaults.hpp`: INDX sets every tool, and the Core
-# One, Core One L and iX builds the one nozzle.
-HIGH_FLOW = {"4.1.0", "7.1.0", "7.2.0", "8.1.0", "7.10.0", "8.10.0"}
+# One, Core One L and iX builds the one nozzle. The XL build sets every tool on an XLS.
+HIGH_FLOW = {"3.1.1", "4.1.0", "7.1.0", "7.2.0", "8.1.0", "7.10.0", "8.10.0"}
 
 
 @pytest.mark.parametrize("code", MODELS)
