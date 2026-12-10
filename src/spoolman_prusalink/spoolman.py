@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 
 import httpx
 
-from .errors import Busy, NotFound, Rejected, check, parsing, send
+from .errors import Busy, NotFound, Rejected, check, http_client, parsing, send
 from .models import Spool, SpoolDetail
 
 # How a tag scan names its sender. Spoolman registers a reader for each scan and may
@@ -239,6 +239,8 @@ def _id(value: object, strict: bool = False) -> int | None:
 
 
 class Spoolman:
+    """The Spoolman client. The constructor raises `BadURL` for a URL that can't be used."""
+
     def __init__(
         self,
         url: str,
@@ -252,9 +254,7 @@ class Spoolman:
         self._uuid_field = uuid_field
         self._flag_field = flag_field
         self._claim_field = claim_field
-        self._client = httpx.AsyncClient(
-            base_url=url.rstrip("/"), timeout=timeout, transport=transport
-        )
+        self._client = http_client(url.rstrip("/"), timeout=timeout, transport=transport)
 
     @property
     def uuid_field(self) -> str | None:
