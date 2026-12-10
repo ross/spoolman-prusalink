@@ -593,6 +593,10 @@ namespace config_store_ns::defaults {
 
 # extended_printer_type.cpp, trimmed to the XL's part of `change_extended_printer_type`.
 EXTENDED_PRINTER_TYPE_CPP = """\
+#include <common/extended_printer_type.hpp>
+
+#if HAS_EXTENDED_PRINTER_TYPE()
+
 void change_extended_printer_type(PrinterModel new_model, [[maybe_unused]] ChangeExtendedPrinterTypeMode mode) {
     auto &store = config_store();
 
@@ -608,8 +612,54 @@ void change_extended_printer_type(PrinterModel new_model, [[maybe_unused]] Chang
         store.nozzle_cleaner_lite_installed.set(is_xls);
     }
     #endif
+
+    #if EXTENDED_PRINTER_TYPE_DETERMINES_MOTOR_STEPS()
+    // Reset motor configuration if the printer types have different motors
+    #endif
 }
+
+#endif
 """  # noqa: E501 (verbatim firmware lines)
+
+# extended_printer_type.hpp, trimmed to the variant tables.
+EXTENDED_PRINTER_TYPE_HPP = """\
+#pragma once
+
+#include <printers.h>
+
+#if PRINTER_IS_PRUSA_MK4()
+    #define HAS_EXTENDED_PRINTER_TYPE()                    1
+
+/// !!! Never change order, never remove items - this is used in config store
+static constexpr std::array extended_printer_type_model {
+    PrinterModel::mk4,
+    PrinterModel::mk4s,
+    PrinterModel::mk3_9,
+    PrinterModel::mk3_9s,
+};
+
+#elif PRINTER_IS_PRUSA_MK3_5()
+    #define HAS_EXTENDED_PRINTER_TYPE()                    1
+
+/// !!! Never change order, never remove items - this is used in config store
+static constexpr std::array extended_printer_type_model {
+    PrinterModel::mk3_5,
+    PrinterModel::mk3_5s,
+};
+
+#elif PRINTER_IS_PRUSA_XL()
+    #define HAS_EXTENDED_PRINTER_TYPE()                    1
+
+/// !!! Never change order, never remove items - this is used in config store
+static constexpr std::array extended_printer_type_model {
+    PrinterModel::xl,
+    PrinterModel::xls,
+};
+
+#else
+    #define HAS_EXTENDED_PRINTER_TYPE() 0
+#endif
+"""
 
 # The configuration excerpts. A backslash at the end of a line here only wraps a long
 # firmware line; one the firmware has is written `\\`.
@@ -6788,7 +6838,7 @@ UUID_HPP = """\
 static constexpr size_t string_length = size_bytes * 2 + 4;
 """
 
-# Loading a type into a tool.
+# Loading a type into a tool, the first run's settings and the migrations.
 STORE_DEFINITION_CPP = """\
 FilamentType CurrentStore::set_filament_type(VirtualToolIndex virtual_tool, FilamentType value) {
     if (value == PendingAdHocFilamentType {}) {
@@ -6824,6 +6874,54 @@ FilamentType CurrentStore::set_filament_type(VirtualToolIndex virtual_tool, Fila
     return value;
 }
 
+void CurrentStore::perform_config_check() {
+    /// Whether this is the first run of the printer after assembly/factory reset
+    [[maybe_unused]] const bool is_first_run = (config_store_init_result() == InitResult::cold_start);
+
+    // We cannot change a default value of config store items for backwards compatibility reasons.
+    // So this is a place to instead set them to something for new installations
+    if (is_first_run || force_default_hw_config.get()) {
+        force_default_hw_config.set(false);
+
+#if PRINTER_IS_PRUSA_MK4()
+        change_extended_printer_type(PrinterModel::mk4s, ChangeExtendedPrinterTypeMode::config_store_init);
+        hotend_type.set(0, HotendType::stock_with_sock);
+        nozzle_is_high_flow.set(1 << 0); // Bitset -> first and only nozzle
+
+#elif PRINTER_IS_PRUSA_XL()
+        change_extended_printer_type(PrinterModel::xls, ChangeExtendedPrinterTypeMode::config_store_init);
+        extended_printer_type_autodetect.set(true);
+
+#elif PRINTER_IS_PRUSA_MK3_5()
+        change_extended_printer_type(PrinterModel::mk3_5s, ChangeExtendedPrinterTypeMode::config_store_init);
+
+#endif
+
+#if HAS_PRINTER_VARIANT()
+        // The restart-required result can be ignored: this runs at boot, before the planner reads steps/mm.
+        (void)apply_printer_variant_defaults(printer_variant_after_factory_reset);
+#endif
+    }
+
+    // First run -> the config store is empty -> we don't need to do any migrations from older versions
+    if (!is_first_run && config_version.get() != newest_config_version) {
+        perform_config_migrations();
+    }
+
+    config_version.set(newest_config_version);
+}
+
+void CurrentStore::perform_config_migrations() {
+#if PRINTER_IS_PRUSA_MK4()
+    if (should_migrate<1>()) {
+        const auto model = PrinterModelInfo::current().model;
+        if ((model == PrinterModel::mk4s || model == PrinterModel::mk3_9s) && !is_mmu_rework.get()) {
+            // Bitset -> first and only nozzle
+            nozzle_is_high_flow.set(1 << 0);
+        }
+    }
+#endif
+
 #if PRINTER_IS_PRUSA_COREONE()
     if (should_migrate<5>()) {
         // Printers that are upgraded are most likely CoreOne without vent grille lever
@@ -6832,7 +6930,8 @@ FilamentType CurrentStore::set_filament_type(VirtualToolIndex virtual_tool, Fila
         auto_chamber_vent_enabled.set(false);
     }
 #endif
-"""
+}
+"""  # noqa: E501 (verbatim firmware lines)
 
 # `filament_sensor.cpp`, excerpt: what a sensor reads once it's disabled.
 FILAMENT_SENSOR_CPP = """\
@@ -7280,7 +7379,8 @@ FILES = {
     read.ALIASES_FILE: DATA_UTILS_CPP,
     read.TRACKER_FILE: TRACKER_HPP,
     read.DEFAULTS_FILE: DEFAULTS_HPP,
-    "src/common/extended_printer_type.cpp": EXTENDED_PRINTER_TYPE_CPP,
+    read.EXTENDED_TYPE_FILE: EXTENDED_PRINTER_TYPE_CPP,
+    read.EXTENDED_TYPE_HEADER: EXTENDED_PRINTER_TYPE_HPP,
     read.CONFIGURATION_FILE: CONFIGURATION_H,
     read.ADVANCED_FILE: CONFIGURATION_ADV_H,
     read.RAMMING_CMAKE_FILE: RAMMING_CMAKE,

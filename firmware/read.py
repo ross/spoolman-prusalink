@@ -35,6 +35,9 @@ MMU_CONFIG_FILE = "lib/Marlin/Marlin/src/feature/prusa/MMU2/mmu2_config.h"
 MMU_FILE = "lib/Marlin/Marlin/src/feature/prusa/MMU2/mmu2_mk4.cpp"
 MMU_HEADER_FILE = "lib/Marlin/Marlin/src/feature/prusa/MMU2/mmu2_mk4.h"
 DEFAULTS_FILE = "src/persistent_stores/store_instances/config_store/defaults.hpp"
+STORE_DEFINITION_FILE = "src/persistent_stores/store_instances/config_store/store_definition.cpp"
+EXTENDED_TYPE_FILE = "src/common/extended_printer_type.cpp"
+EXTENDED_TYPE_HEADER = "include/common/extended_printer_type.hpp"
 
 
 def configuration_file(name: str) -> str:
@@ -64,6 +67,15 @@ class PrinterModel:
 
     name: str  # `id_str`, the name a file's `M862.3` gives the model
     group: str  # its `PrinterModelCompatibilityGroup`
+
+
+def model_members(text: str) -> dict[str, str]:
+    """Return each printer model's type code with its `PrinterModel` member, such as mk4s."""
+    try:
+        entries = _model_entries(_strip_comments(text))
+    except ValueError as e:
+        raise Unreadable(MODELS_FILE, str(e)) from None
+    return {code: member for member, code, _, _ in entries}
 
 
 def printer_models(text: str) -> dict[str, PrinterModel]:
@@ -1080,13 +1092,196 @@ def high_flow_nozzles(text: str, macros: Macros) -> int:
             raise ValueError("nozzle_is_high_flow is declared inside an #if")
         end = _closing_brace(text, m.end() - 1)
         body = " ".join(active_lines(text[m.end() : end - 1].splitlines(), macros)).strip()
-        value = _BITS.fullmatch(body.removesuffix(",").strip())
-        if not value:
-            raise ValueError(f"can't read nozzle_is_high_flow {{ {body} }}")
+        try:
+            return _bitset(body.removesuffix(",").strip())
+        except ValueError:
+            raise ValueError(f"can't read nozzle_is_high_flow {{ {body} }}") from None
     except ValueError as e:
         raise Unreadable(DEFAULTS_FILE, str(e)) from None
+
+
+def _bitset(expr: str) -> int:
+    """Read an integer in decimal or hex, or one shifted left by a decimal count."""
+    value = _BITS.fullmatch(expr.strip())
+    if not value:
+        raise ValueError(f"can't read {expr.strip()!r}")
     bits = int(value.group(1), 0)
     return bits << int(value.group(2)) if value.group(2) else bits
+
+
+# A bitset of every physical tool, in `VariantHighFlow`.
+ALL_TOOLS = "all"
+_ALL_TOOLS = re.compile(r"\(\s*\(\s*1\s*<<\s*PhysicalToolIndex::count\s*\)\s*-\s*1\s*\)")
+_HIGH_FLOW_LINE = re.compile(
+    r"[^\n]*\b(?:nozzle_is_high_flow|change_extended_printer_type)\b[^\n]*"
+)
+_FIRST_RUN_BLOCK = re.compile(
+    r"\bif\s*\(\s*is_first_run\s*\|\|\s*force_default_hw_config\.get\(\)\s*\)\s*\{"
+)
+_FIRST_RUN_VARIANT = re.compile(
+    r"change_extended_printer_type\(\s*PrinterModel::(\w+)\s*,"
+    r"\s*ChangeExtendedPrinterTypeMode::config_store_init\s*\);"
+)
+_FIRST_RUN_SET = re.compile(r"nozzle_is_high_flow\.set\((.*)\);")
+
+
+def _function_body(text: str, signature: str, what: str, scope: str | None = None) -> str:
+    """Return the body of the one function definition `signature` matches, which has to
+    be outside any `#if`, or, given `scope`, directly inside `#if <scope>` only."""
+    found = list(re.finditer(signature, text))
+    if len(found) != 1:
+        raise ValueError(f"{len(found)} definitions of {what}")
+    m = found[0]
+    around = [" ".join(d.split()) for d in _scope_at(text, m.start())]
+    if around != (["line"] if scope is None else [f"#if {scope}", "line", "#endif"]):
+        raise ValueError(f"{what} is defined inside an unexpected #if")
+    end = _closing_brace(text, m.end() - 1)
+    return text[m.end() : end - 1]
+
+
+def _active_mentions(text: str, macros: Macros) -> list[str]:
+    """Return, stripped, each line of `text` the build keeps that names
+    `nozzle_is_high_flow` or `change_extended_printer_type`. Only the `#if` branches around
+    each line are evaluated."""
+    return [
+        m.group(0).strip()
+        for m in _HIGH_FLOW_LINE.finditer(text)
+        if active_lines(_scope_at(text, m.start()), macros)
+    ]
+
+
+def first_run_high_flow(text: str, macros: Macros) -> tuple[tuple[str, str | int], ...]:
+    """Return, in order, what one build's first run does to `nozzle_is_high_flow`: the
+    block in `CurrentStore::perform_config_check` that runs on a first run or a factory
+    reset. Each step is ("variant", member) for a `change_extended_printer_type` call,
+    which `variant_high_flow` says the effect of, or ("set", bits).
+
+    Each line of the block that names either has to be one statement of those two forms,
+    and nothing else in the function may name them, so the migrations' changes, which
+    don't run on a first run, have to stay in their own function.
+    """
+    try:
+        text = _strip_comments(text)
+        body = _function_body(
+            text,
+            r"\bvoid\s+CurrentStore::perform_config_check\s*\(\s*\)\s*\{",
+            "CurrentStore::perform_config_check",
+        )
+        found = list(_FIRST_RUN_BLOCK.finditer(body))
+        if len(found) != 1:
+            raise ValueError(f"{len(found)} first-run blocks in perform_config_check")
+        start = found[0].end()
+        end = _closing_brace(body, start - 1)
+        outside = body[:start] + body[end:]
+        if _HIGH_FLOW_LINE.search(outside):
+            raise ValueError(
+                "perform_config_check names the high-flow setting outside its first run"
+            )
+        steps: list[tuple[str, str | int]] = []
+        for line in _active_mentions(body[start : end - 1], macros):
+            if m := _FIRST_RUN_VARIANT.fullmatch(line):
+                steps.append(("variant", m.group(1)))
+            elif m := _FIRST_RUN_SET.fullmatch(line):
+                steps.append(("set", _bitset(m.group(1))))
+            else:
+                raise ValueError(f"can't read {line!r}")
+    except ValueError as e:
+        raise Unreadable(STORE_DEFINITION_FILE, str(e)) from None
+    return tuple(steps)
+
+
+@dataclass(frozen=True)
+class VariantHighFlow:
+    """What `change_extended_printer_type` sets `nozzle_is_high_flow` to: `when` for the
+    variant `member`, `otherwise` for any other. Each is a bitset or `ALL_TOOLS`."""
+
+    member: str
+    when: int | str
+    otherwise: int | str
+
+
+_VARIANT_SET = re.compile(r"store\.nozzle_is_high_flow\.set\(\s*(\w+)\s*\?(.*):(.*)\);")
+
+
+def variant_high_flow(text: str, macros: Macros) -> VariantHighFlow | None:
+    """Return what one build's `change_extended_printer_type` does to `nozzle_is_high_flow`,
+    or None where it leaves it alone. The function is compiled only with
+    `HAS_EXTENDED_PRINTER_TYPE()`, which `extended_printer_type.hpp` defines where it
+    defines `extended_printer_type_model`, so this is for a build `extended_types` gives
+    variants.
+
+    The function's one active line that names the setting has to be
+    `store.nozzle_is_high_flow.set(<flag> ? <bits> : <bits>);`, where the flag is declared
+    once as `const bool <flag> = (new_model == PrinterModel::<member>);` and each bits is a
+    number or every tool's bitset. Nothing outside the function may name the setting.
+    """
+    try:
+        text = _strip_comments(text)
+        body = _function_body(
+            text,
+            r"\bvoid\s+change_extended_printer_type\s*\([^()]*\)\s*\{",
+            "change_extended_printer_type",
+            "HAS_EXTENDED_PRINTER_TYPE()",
+        )
+        if text.count("nozzle_is_high_flow") != body.count("nozzle_is_high_flow"):
+            raise ValueError("the high-flow setting is named outside change_extended_printer_type")
+        lines = [line for line in _active_mentions(body, macros) if "nozzle_is_high_flow" in line]
+        if not lines:
+            return None
+        if len(lines) > 1:
+            raise ValueError(f"{len(lines)} lines name the high-flow setting")
+        m = _VARIANT_SET.fullmatch(lines[0])
+        if not m:
+            raise ValueError(f"can't read {lines[0]!r}")
+        flag, when, otherwise = m.groups()
+        declared = [
+            d
+            for d in re.finditer(
+                rf"\bconst\s+bool\s+{flag}\s*=\s*\(\s*new_model\s*==\s*PrinterModel::(\w+)\s*\)\s*;",
+                body,
+            )
+            if active_lines(_scope_at(body, d.start()), macros)
+        ]
+        if len(declared) != 1 or len(re.findall(rf"\b{flag}\s*=", body)) != 1:
+            raise ValueError(f"can't read what {flag} is")
+
+        def bits(expr: str) -> int | str:
+            return ALL_TOOLS if _ALL_TOOLS.fullmatch(expr.strip()) else _bitset(expr)
+
+        return VariantHighFlow(declared[0].group(1), bits(when), bits(otherwise))
+    except ValueError as e:
+        raise Unreadable(EXTENDED_TYPE_FILE, str(e)) from None
+
+
+def extended_types(text: str, macros: Macros) -> tuple[str, ...]:
+    """Return the `PrinterModel` members of one build's `extended_printer_type_model`, the
+    variants `change_extended_printer_type` can pick, or () where it has none."""
+    try:
+        text = _strip_comments(text)
+        found = [
+            m
+            for m in re.finditer(
+                r"\bstatic\s+constexpr\s+std::array\s+extended_printer_type_model\s*\{", text
+            )
+            if active_lines(_scope_at(text, m.start()), macros)
+        ]
+        if not found:
+            return ()
+        if len(found) > 1:
+            raise ValueError(f"{len(found)} active extended_printer_type_model arrays")
+        m = found[0]
+        items = text[m.end() : _closing_brace(text, m.end() - 1) - 1]
+        members = []
+        for item in items.split(","):
+            if not item.strip():
+                continue
+            entry = re.fullmatch(r"\s*PrinterModel::(\w+)\s*", item)
+            if not entry:
+                raise ValueError(f"can't read {item.strip()!r} in extended_printer_type_model")
+            members.append(entry.group(1))
+    except ValueError as e:
+        raise Unreadable(EXTENDED_TYPE_HEADER, str(e)) from None
+    return tuple(members)
 
 
 def _pause_body(text: str, name: str, macros: Macros) -> tuple[tuple[int, int], str] | None:
