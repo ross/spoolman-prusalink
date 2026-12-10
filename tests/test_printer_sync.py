@@ -1,20 +1,27 @@
+import json
+from dataclasses import replace
+
 import pytest
 
 from spoolman_prusalink.models import Material, Spool
 from spoolman_prusalink.printer_sync import (
-    COREONEL_PREAMBLE,
     PRINTER_MODELS,
     CannotSync,
     Temperatures,
     ToolWrite,
+    WriteState,
+    WrittenFilament,
     build_job,
     default_preamble,
+    filament_for,
     filament_lines,
     model_problem,
     printer_matches_write,
     printer_name,
     temperatures,
 )
+
+COREONEL_PREAMBLE = default_preamble(PRINTER_MODELS["8.1.0"])
 
 
 def spool(**kw):
@@ -106,14 +113,11 @@ def test_ht_idler_door_materials_need_menu_load(material):
 
 
 def test_model_problems():
-    assert model_problem("8.1.0", None) is None
-    assert model_problem("1.4.1", None) is None
-    assert model_problem("1.4.1", ['M862.3 P "MK4SMMU3"']) is None
-    assert "is for COREONEL but the printer is MK4" in model_problem("1.4.0", COREONEL_PREAMBLE)
-    assert "MINI isn't supported" in model_problem("2.1.0", None)
-    assert "multi-tool" in model_problem("8.10.0", None)
-    assert "isn't one the bridge knows" in model_problem("99.0.0", None)
-    assert "no M862.3" in model_problem("1.4.0", ["M862.5 P2"])
+    assert model_problem("8.1.0") is None
+    assert model_problem("1.4.1") is None
+    assert "MINI isn't supported" in model_problem("2.1.0")
+    assert "multi-tool" in model_problem("8.10.0")
+    assert "isn't one the bridge knows" in model_problem("99.0.0")
 
 
 def test_default_preamble_names_model():
@@ -141,8 +145,74 @@ def reported(name, color, nozzle, preheat, bed):
 @pytest.mark.parametrize("material", ["PLA", "PLA-CF"])
 def test_printer_matches_write_compares_temperatures(material):
     s = spool(material=material, extruder_temp=225, bed_temp=65)
-    written = "\n".join(filament_lines(ToolWrite(0, s, None)))
+    written = filament_for(ToolWrite(0, s, None))
     assert printer_matches_write(reported(material, "#8c9099", 225, 170, 65), written, False)
     assert not printer_matches_write(reported(material, "#8c9099", 230, 170, 65), written, False)
     assert not printer_matches_write(reported(material, "#8c9099", 225, 160, 65), written, False)
     assert not printer_matches_write(reported(material, "#8c9099", 225, 170, 60), written, False)
+
+
+def test_spool_with_no_material_or_name_cannot_be_written():
+    with pytest.raises(CannotSync, match="spool 1 has no material or name"):
+        filament_lines(ToolWrite(0, spool(material=None, name="™"), None))
+
+
+UUID = "44c406a5-c6f5-4440-bfba-e8060564b717"
+
+
+def test_printer_matches_write_notices_each_difference():
+    written = filament_for(ToolWrite(0, spool(), UUID))
+    ok = Material(
+        "PLA",
+        "#8c9099",
+        nozzle_temperature=215,
+        preheat_temperature=170,
+        bed_temperature=60,
+        instance_uuid=UUID.upper(),  # Case doesn't matter.
+    )
+    assert printer_matches_write(ok, written, True)
+    assert not printer_matches_write(replace(ok, name="PETG"), written, True)
+    assert not printer_matches_write(replace(ok, color="#ff0000"), written, True)
+    assert not printer_matches_write(replace(ok, instance_uuid=None), written, True)
+    other = replace(ok, instance_uuid="9b1d3f6e-0000-4000-8000-000000000000")
+    assert not printer_matches_write(other, written, True)
+    # With UUIDs off, the printer's UUID isn't compared.
+    assert printer_matches_write(other, written, False)
+
+
+def test_written_filament_holds_every_parameter_of_the_write():
+    s = spool(material="TPU", extruder_temp=230)
+    written = filament_for(ToolWrite(0, s, UUID.upper()))
+    assert written == WrittenFilament(
+        name="TPU",
+        nozzle=230,
+        bed=50,
+        preheat=210,
+        chamber=(25, 15, 40),
+        filtration=True,
+        flexible=True,
+        color="#8c9099",
+        uuid=UUID,
+    )
+    assert written.lines(0) == filament_lines(ToolWrite(0, s, UUID))
+    assert WrittenFilament.from_json(json.loads(json.dumps(written.to_json()))) == written
+
+
+def test_written_filament_without_a_preset_leaves_the_rest_unset():
+    s = spool(material="PLA-CF", extruder_temp=225, bed_temp=65, color_hex=None)
+    written = filament_for(ToolWrite(1, s, UUID))
+    # No preset, so no preheat, chamber, filtration or flexible; no UUID off tool 0.
+    assert written == WrittenFilament(name="PLA-CF", nozzle=225, bed=65)
+    assert written.lines(1) == ['M865 X R N"PLA-CF" T225 B65 L1']
+    assert written.temperatures == Temperatures(225, 170, 65)
+    assert WrittenFilament.from_json(json.loads(json.dumps(written.to_json()))) == written
+
+
+def test_write_state_transitions():
+    filament = WrittenFilament("PLA", 215, 60)
+    # Each job counts, and the write stays due until the printer is seen to match.
+    wrote = WriteState().resync().wrote(filament).wrote(filament)
+    assert wrote == WriteState(due=True, attempts=2, written=filament)
+    # A new reason to write starts the count again, and keeps what was last written.
+    assert wrote.resync() == WriteState(due=True, attempts=0, written=filament)
+    assert wrote.settled() == WriteState(due=False, attempts=0, written=filament)

@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-
+from simulator.mmu import MMU_SLOTS, MmuUnit
 from simulator.model import MODELS, Material, Settings, SimPrinter, SimTool, Simulation
 
 PLA = Material("PLA", "#73737b", "44c406a5-c6f5-4440-bfba-e8060564b717")
@@ -11,7 +10,7 @@ KEY = "sim-key"
 
 
 def loaded(index: int, material: Material = PLA, **kw) -> SimTool:
-    return SimTool(index, loaded=True, material=replace(material), previous=replace(material), **kw)
+    return SimTool.loaded_with(index, material, **kw)
 
 
 def make(
@@ -23,6 +22,34 @@ def make(
     printer = SimPrinter("p", 8001, KEY, MODELS[model], tools={t.index: t for t in tools})
     sim.add(printer)
     return sim, printer
+
+
+def make_mmu(
+    model: str = "1.4.1",
+    types: dict[int, Material] | None = None,
+    slot: int | None = None,
+    **settings,
+) -> tuple[Simulation, SimPrinter]:
+    """One printer with an MMU3, on and Active: an MK4S by default, slot 0 typed PLA and
+    the others empty. `slot` is the slot loaded to the nozzle and selected, as a finished
+    load leaves it; None leaves the extruder empty."""
+    types = {0: PLA} if types is None else types
+    tools = {i: SimTool(i) for i in range(MMU_SLOTS)}
+    for i, material in types.items():
+        tools[i].store(material)
+    unit = MmuUnit() if slot is None else MmuUnit.loaded_with(slot)
+    sim = Simulation(Settings(**settings))
+    printer = SimPrinter("p", 8001, KEY, MODELS[model], tools=tools, selected_tool=slot, mmu=unit)
+    sim.add(printer)
+    return sim, printer
+
+
+def sliced(printer: SimPrinter, body: str) -> str:
+    """`body` after the checks a slicer writes for `printer`'s model, so the print preview
+    asks nothing about it."""
+    model = printer.model
+    features = "".join(f'M862.6 P"{f}"\n' for f in sorted(model.checks.required))
+    return f'M862.3 P "{model.name}"\nM862.5 P2\n{features}{body}'
 
 
 def run(sim: Simulation, seconds: float, step: float = 0.1) -> None:

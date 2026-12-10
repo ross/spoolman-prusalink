@@ -11,8 +11,17 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .accounting import ToolState
+from .conditions import Condition
+from .printer_sync import WriteState, WrittenFilament
+from .records import ChargeRecord, EventRecord, Outbox
 from .state import PrinterState, Runout, State
+from .tags import SeenTag
 
+# Covers everything `save` writes: the tables below, and the shape of the JSON in their
+# text columns (`tools.data`, `conditions.data`, `writes.written`, `outbox.record`,
+# `ledger.extra`).
+# It stays at 1 until the first release, with saved state changed in place and no
+# migration. From then on, a change to either one bumps it.
 SCHEMA_VERSION = 1
 
 _SCHEMA = """
@@ -23,18 +32,27 @@ CREATE TABLE tools (
     data TEXT NOT NULL,
     PRIMARY KEY (printer, tool)
 );
-CREATE TABLE printer_flags (
+CREATE TABLE conditions (
     printer TEXT NOT NULL,
-    spool_id INTEGER NOT NULL,
-    texts TEXT NOT NULL,
-    PRIMARY KEY (printer, spool_id)
+    tool INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (printer, tool)
 );
-CREATE TABLE seen_uuids (
+CREATE TABLE seen_tags (
     printer TEXT NOT NULL,
     tool INTEGER NOT NULL,
     uuid TEXT NOT NULL,
     spool_id INTEGER,
     runout INTEGER NOT NULL,
+    PRIMARY KEY (printer, tool)
+);
+CREATE TABLE writes (
+    printer TEXT NOT NULL,
+    tool INTEGER NOT NULL,
+    due INTEGER NOT NULL,
+    attempts INTEGER NOT NULL,
+    written TEXT,
+    asked INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (printer, tool)
 );
 CREATE TABLE outbox (
@@ -49,10 +67,10 @@ CREATE TABLE flagged (spool_id INTEGER PRIMARY KEY);
 CREATE TABLE claimed (spool_id INTEGER PRIMARY KEY);
 CREATE TABLE runouts (
     spool_id INTEGER PRIMARY KEY,
-    text TEXT NOT NULL,
+    location TEXT NOT NULL,
+    remaining REAL NOT NULL,
     net REAL,
-    used REAL,
-    printer TEXT
+    used REAL
 );
 CREATE TABLE ledger (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -64,7 +82,6 @@ CREATE TABLE ledger (
     use_length,
     applied TEXT,
     failed TEXT,
-    dry_run INTEGER,
     extra TEXT NOT NULL
 );
 CREATE INDEX ledger_spool_time ON ledger (spool_id, time);
@@ -74,29 +91,23 @@ CREATE INDEX ledger_printer_time ON ledger (printer, time);
 # The tables `save` diffs by key: their key columns and their other columns.
 _KEYED = {
     "tools": (("printer", "tool"), ("data",)),
-    "printer_flags": (("printer", "spool_id"), ("texts",)),
-    "seen_uuids": (("printer", "tool"), ("uuid", "spool_id", "runout")),
+    "conditions": (("printer", "tool"), ("data",)),
+    "seen_tags": (("printer", "tool"), ("uuid", "spool_id", "runout")),
+    "writes": (("printer", "tool"), ("due", "attempts", "written", "asked")),
     "flagged": (("spool_id",), ()),
     "claimed": (("spool_id",), ()),
-    "runouts": (("spool_id",), ("text", "net", "used", "printer")),
+    "runouts": (("spool_id",), ("location", "remaining", "net", "used")),
 }
 # Outbox columns copied out of each record; the `record` column holds the rest.
 _OUTBOX_COLUMNS = ("printer", "tool", "spool_id", "use_length")
 
-# Ledger columns copied out of each record, with the types each holds. A value of any
-# other type, None included, stays in `extra`, so every record reads back as written.
-# `use_length` has no column type, so SQLite keeps an int an int and a float a float.
-_LEDGER_COLUMNS = {
-    "time": (str,),
-    "printer": (str,),
-    "tool": (int,),
-    "spool_id": (int,),
-    "use_length": (int, float),
-    "applied": (str,),
-    "failed": (str,),
-    "dry_run": (bool,),
-}
-# `ledger.kind` for a record that isn't an event.
+# Ledger columns besides `kind` and `extra`. A charge fills them all but `applied` or
+# `failed`, and an event only the first three. `extra` holds the record's other fields.
+_LEDGER_COLUMNS = ("time", "printer", "tool", "spool_id", "use_length", "applied", "failed")
+# `ChargeRecord` fields that say how Spoolman answered, which a queued charge doesn't have
+# yet. Its outbox row leaves them out.
+_OUTCOMES = ("applied", "failed", "held")
+# `ledger.kind` for a charge. An event's is its kind.
 _CHARGE = "charge"
 
 Rows = dict[str, dict[tuple, tuple]]
@@ -116,15 +127,15 @@ class Database:
 
     `save` writes only the state rows that changed since the last `load` or `save`, and
     any ledger records given, in one transaction, so a poll that changes nothing writes
-    nothing. `save_ledger` appends ledger records alone, for dry run.
+    nothing.
     """
 
     def __init__(self, path: Path, conn: sqlite3.Connection, lock_fd: int) -> None:
         self.path = path
-        self._conn: sqlite3.Connection | None = conn
+        # The SQLite connection, or None once closed. A test can swap in one that fails.
+        self.conn: sqlite3.Connection | None = conn
         self._lock_fd: int | None = lock_fd
         self._rows: Rows = {name: {} for name in _KEYED}
-        self._outbox: list[tuple[int, str]] = []  # (id, canonical record), oldest first.
 
     @classmethod
     def open(cls, path: Path) -> Database:
@@ -150,9 +161,9 @@ class Database:
 
     def close(self) -> None:
         """Close the database and release the lock. Safe to call twice."""
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
         if self._lock_fd is not None:
             os.close(self._lock_fd)
             self._lock_fd = None
@@ -160,26 +171,22 @@ class Database:
     def load(self) -> State:
         """Read the state, and take it as what `save` compares against."""
         try:
-            state, self._rows, self._outbox = _read(self._conn)
+            state, self._rows = _read(self.conn)
         except (sqlite3.Error, ValueError) as e:
             raise DatabaseError(f"{self.path}: {e}") from e
         return state
 
-    def save(self, state: State, ledger: Sequence[dict] = ()) -> bool:
+    def save(self, state: State, ledger: Sequence[ChargeRecord | EventRecord] = ()) -> bool:
         """Write the rows of `state` that changed since the last load or save, and append
         the `ledger` records.
+
+        `state` is the one `load` returned: its outbox says which of its charges changed.
 
         All of it goes in one transaction, so either all of it is saved or none is.
         Return whether anything was written.
         """
         rows = _rows(state)
-        texts = [_canonical(r) for r in state.outbox]
-        old = [text for _, text in self._outbox]
-        # Charges leave the front of the outbox and join at the back. Find how many left:
-        # the most that keeps the rest a prefix of the current outbox. If none fits, all
-        # of them left and every current charge is new.
-        gone = next(k for k in range(len(old) + 1) if texts[: len(old) - k] == old[k:])
-        new = texts[len(old) - gone :]
+        gone, new = state.outbox.changes()
         changes = {
             name: (
                 [k for k in self._rows[name] if k not in rows[name]],
@@ -189,7 +196,7 @@ class Database:
         }
         if not gone and not new and not ledger and not any(d or u for d, u in changes.values()):
             return False
-        conn = self._conn
+        conn = self.conn
         conn.execute("BEGIN IMMEDIATE")
         try:
             for name, (deleted, upserted) in changes.items():
@@ -202,44 +209,27 @@ class Database:
                     f"INSERT OR REPLACE INTO {name} ({', '.join(columns)}) VALUES ({marks})",
                     [k + v for k, v in upserted],
                 )
-            conn.executemany(
-                "DELETE FROM outbox WHERE id = ?", [(i,) for i, _ in self._outbox[:gone]]
-            )
+            conn.executemany("DELETE FROM outbox WHERE id = ?", [(i,) for i in gone])
             added = []
-            for text in new:
-                record = json.loads(text)
-                columns = tuple(record.pop(c, None) for c in _OUTBOX_COLUMNS)
+            for rec in new:
+                record = rec.to_json()
+                columns = tuple(record.pop(c) for c in _OUTBOX_COLUMNS)
+                # A charge gets an outcome only as it leaves the outbox.
+                for outcome in _OUTCOMES:
+                    del record[outcome]
                 cur = conn.execute(
                     "INSERT INTO outbox (printer, tool, spool_id, use_length, record) "
                     "VALUES (?, ?, ?, ?, ?)",
-                    (*columns, json.dumps(record, sort_keys=True)),
+                    (*columns, _canonical(record)),
                 )
-                added.append((cur.lastrowid, text))
+                added.append(cur.lastrowid)
             _insert_ledger(conn, ledger)
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
             raise
         self._rows = rows
-        self._outbox = self._outbox[gone:] + added
-        return True
-
-    def save_ledger(self, ledger: Sequence[dict]) -> bool:
-        """Append the `ledger` records and nothing else, in one transaction.
-
-        Dry run saves its records this way, leaving the state as the last live run saved
-        it. Return whether anything was written.
-        """
-        if not ledger:
-            return False
-        conn = self._conn
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            _insert_ledger(conn, ledger)
-            conn.execute("COMMIT")
-        except BaseException:
-            conn.execute("ROLLBACK")
-            raise
+        state.outbox.saved(added)
         return True
 
 
@@ -363,24 +353,21 @@ def _canonical(record: dict) -> str:
     return json.dumps(record, sort_keys=True)
 
 
-def _insert_ledger(conn: sqlite3.Connection, ledger: Sequence[dict]) -> None:
-    rows = []
-    for record in ledger:
-        extra = dict(record)
-        kind = extra.get("event")
-        if isinstance(kind, str) and kind != _CHARGE:
-            del extra["event"]
-        else:
-            kind = _CHARGE
-        columns = []
-        for name, types in _LEDGER_COLUMNS.items():
-            value = extra.get(name)
-            if type(value) in types:  # Exact, so a bool isn't taken for an int.
-                del extra[name]
-                columns.append(value)
-            else:
-                columns.append(None)
-        rows.append((kind, *columns, _canonical(extra)))
+def _ledger_row(record: ChargeRecord | EventRecord) -> tuple:
+    """The `ledger` row for a record: `kind`, the `_LEDGER_COLUMNS`, and `extra`."""
+    if isinstance(record, EventRecord):
+        ev = record.event
+        extra = {**ev.fields(), "location": record.location, "message": ev.message}
+        return (ev.kind.value, record.time, record.printer, record.tool, *[None] * 4, extra)
+    extra = record.to_json()
+    columns = tuple(extra.pop(c) for c in _LEDGER_COLUMNS)
+    if not extra["held"]:
+        del extra["held"]  # Only a held charge says so.
+    return (_CHARGE, *columns, extra)
+
+
+def _insert_ledger(conn: sqlite3.Connection, ledger: Sequence[ChargeRecord | EventRecord]) -> None:
+    rows = [(*row[:-1], _canonical(row[-1])) for row in map(_ledger_row, ledger)]
     if not rows:
         return
     names = ("kind", *_LEDGER_COLUMNS, "extra")
@@ -394,8 +381,6 @@ def _ledger_record(row: dict) -> dict:
     record = {k: row[k] for k in _LEDGER_COLUMNS if row[k] is not None}
     if row["kind"] != _CHARGE:
         record["event"] = row["kind"]
-    if "dry_run" in record:
-        record["dry_run"] = bool(record["dry_run"])
     record.update(json.loads(row["extra"]))
     return record
 
@@ -406,21 +391,26 @@ def _rows(state: State) -> Rows:
     for name, p in state.printers.items():
         for tool, st in p.tools.items():
             rows["tools"][(name, tool)] = (_canonical(st.to_json()),)
-        for spool_id, texts in p.flags.items():
-            rows["printer_flags"][(name, spool_id)] = (json.dumps(list(texts)),)
-        for tool, (uuid, spool_id, runout) in p.seen_uuids.items():
-            rows["seen_uuids"][(name, tool)] = (uuid, spool_id, int(runout))
+        for tool, found in p.conditions.items():
+            rows["conditions"][(name, tool)] = (_canonical([c.to_json() for c in found]),)
+        for tool, seen in p.seen_tags.items():
+            # What the bridge watched isn't saved (see `SeenTag`).
+            if seen.uuid is not None:
+                rows["seen_tags"][(name, tool)] = (seen.uuid, seen.spool_id, int(seen.runout))
+        for tool, w in p.writes.items():
+            written = None if w.written is None else _canonical(w.written.to_json())
+            rows["writes"][(name, tool)] = (int(w.due), w.attempts, written, int(w.asked))
     for spool_id in state.flagged:
         rows["flagged"][(spool_id,)] = ()
     for spool_id in state.claimed:
         rows["claimed"][(spool_id,)] = ()
     for spool_id, r in state.runouts.items():
-        rows["runouts"][(spool_id,)] = (r.text, r.net, r.used, r.printer)
+        rows["runouts"][(spool_id,)] = (r.location, r.remaining, r.net, r.used)
     return rows
 
 
-def _read(conn: sqlite3.Connection) -> tuple[State, Rows, list[tuple[int, str]]]:
-    """Read the state, its keyed rows as stored, and the outbox as (id, record) pairs."""
+def _read(conn: sqlite3.Connection) -> tuple[State, Rows]:
+    """Read the state and its keyed rows as stored."""
     rows: Rows = {}
     for name, (keys, values) in _KEYED.items():
         columns = ", ".join(keys + values)
@@ -431,14 +421,35 @@ def _read(conn: sqlite3.Connection) -> tuple[State, Rows, list[tuple[int, str]]]
         }
     state = State()
     for (printer, tool), (data,) in rows["tools"].items():
-        state.printers.setdefault(printer, PrinterState()).tools[tool] = ToolState.from_json(
-            json.loads(data)
-        )
-    for (printer, spool_id), (texts,) in rows["printer_flags"].items():
-        state.printers.setdefault(printer, PrinterState()).flags[spool_id] = json.loads(texts)
-    for (printer, tool), (uuid, spool_id, runout) in rows["seen_uuids"].items():
-        seen = state.printers.setdefault(printer, PrinterState()).seen_uuids
-        seen[tool] = (uuid, spool_id, bool(runout))
+        try:
+            tool_state = ToolState.from_json(json.loads(data))
+        except KeyError as e:
+            raise ValueError(f"tools row ({printer!r}, {tool}): missing key {e}") from e
+        except (TypeError, AttributeError) as e:
+            raise ValueError(f"tools row ({printer!r}, {tool}): a value of the wrong type") from e
+        state.printers.setdefault(printer, PrinterState()).tools[tool] = tool_state
+    for (printer, tool), (data,) in rows["conditions"].items():
+        try:
+            found = [Condition.from_json(c) for c in json.loads(data)]
+        except KeyError as e:
+            raise ValueError(f"conditions row ({printer!r}, {tool}): missing key {e}") from e
+        except (TypeError, ValueError) as e:
+            raise ValueError(
+                f"conditions row ({printer!r}, {tool}): a value of the wrong type"
+            ) from e
+        state.printers.setdefault(printer, PrinterState()).conditions[tool] = found
+    for (printer, tool), (uuid, spool_id, runout) in rows["seen_tags"].items():
+        seen = state.printers.setdefault(printer, PrinterState()).seen_tags
+        seen[tool] = SeenTag(uuid, spool_id, runout=bool(runout))
+    for (printer, tool), (due, attempts, written, asked) in rows["writes"].items():
+        try:
+            filament = None if written is None else WrittenFilament.from_json(json.loads(written))
+        except KeyError as e:
+            raise ValueError(f"writes row ({printer!r}, {tool}): missing key {e}") from e
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"writes row ({printer!r}, {tool}): a value of the wrong type") from e
+        writes = state.printers.setdefault(printer, PrinterState()).writes
+        writes[tool] = WriteState(bool(due), attempts, filament, bool(asked))
     state.printers = dict(sorted(state.printers.items()))
     state.flagged = [k for (k,) in rows["flagged"]]
     state.claimed = [k for (k,) in rows["claimed"]]
@@ -447,10 +458,10 @@ def _read(conn: sqlite3.Connection) -> tuple[State, Rows, list[tuple[int, str]]]
     for id_, *columns, extra in conn.execute(
         "SELECT id, printer, tool, spool_id, use_length, record FROM outbox ORDER BY id"
     ):
-        record = json.loads(extra)
-        record.update(
-            (k, v) for k, v in zip(_OUTBOX_COLUMNS, columns, strict=True) if v is not None
-        )
-        state.outbox.append(record)
-        outbox.append((id_, _canonical(record)))
-    return state, rows, outbox
+        record = {**json.loads(extra), **dict(zip(_OUTBOX_COLUMNS, columns, strict=True))}
+        try:
+            outbox.append((id_, ChargeRecord.from_json(record)))
+        except TypeError as e:
+            raise ValueError(f"outbox row {id_}: {e}") from e
+    state.outbox = Outbox(outbox)
+    return state, rows

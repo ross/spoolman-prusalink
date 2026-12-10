@@ -33,6 +33,19 @@ FILAMENTS: dict[str, dict] = {
 }
 
 
+def _filament_for(material: str | None) -> str | None:
+    """Return the seed filament the bridge would write as `material`, or None.
+
+    The bridge names a filament by its material, else its name, so match on that rather
+    than on the Spoolman name, case-insensitively.
+    """
+    if material:
+        for name, fields in FILAMENTS.items():
+            if (fields.get("material") or name).casefold() == material.casefold():
+                return name
+    return None
+
+
 class SeedError(RuntimeError):
     pass
 
@@ -109,7 +122,7 @@ async def seed(
         api = _Api(session, spoolman_url)
         vendor_id = await _vendor(api)
         filaments = await _filaments(api, vendor_id)
-        if any(loc.uuids and loc.tool == 0 for loc in locations):
+        if any(loc.holds_uuid for loc in locations):
             await _ensure_field(api, uuid_field)
         comments = {s.get("comment") for s in await api.request("GET", "/api/v1/spool")}
 
@@ -130,10 +143,16 @@ async def seed(
 
         for loc in locations:
             position = loc.tool % len(CYCLE)
+            # The tool's configured material and UUID, so the bridge starts in agreement
+            # with the printer. A material seed has no filament for falls back to the cycle.
+            loaded = _filament_for(loc.material) or CYCLE[position]
             extra = None
-            if loc.uuids and loc.tool == 0:
-                # Minted only when the spool is created, so a rerun keeps the UUID.
-                extra = {uuid_field: json.dumps(str(uuid.uuid4()))}
-            await spool(f"sim: {loc.location} loaded", CYCLE[position], loc.location, extra)
+            if loc.holds_uuid:
+                # A configured material keeps its UUID, even none, as the printer reports it.
+                # Otherwise one is minted, only when the spool is created.
+                value = loc.instance_uuid if loc.material else str(uuid.uuid4())
+                if value:
+                    extra = {uuid_field: json.dumps(value)}
+            await spool(f"sim: {loc.location} loaded", loaded, loc.location, extra)
             spare = CYCLE[(position + 1) % len(CYCLE)]
             await spool(f"sim: {loc.location} spare", spare, SHELF, None)

@@ -1,7 +1,8 @@
-"""Multi-tool printers, on a simulated Core One L INDX: docs/scenarios.md rows T1 to T7.
+"""Multi-tool printers, on a simulated Core One L INDX: docs/scenarios.md rows T1 to T7,
+and T12 on an MK4S with an MMU3.
 
-No INDX is at hand, so these run against the simulator only, which follows the firmware
-source (docs/printer-behaviors.md, F19 to F23).
+No INDX or MMU3 is at hand, so these run against the simulator only, which follows the
+firmware source (docs/printer-behaviors.md, F19 to F23 and F38 to F46).
 """
 
 from __future__ import annotations
@@ -10,7 +11,16 @@ import logging
 
 import pytest
 
-from integration.conftest import ASA, LOAD_MM, World, charges, events, logged
+from integration.conftest import (
+    ASA,
+    World,
+    baseline,
+    charges,
+    event_fields,
+    events,
+    logged,
+)
+from simulator import prusalink
 from simulator.model import PrintSpec, Segment, State
 
 pytestmark = pytest.mark.parametrize("world_tools", [2], indirect=True)
@@ -29,17 +39,8 @@ def two_tool_print() -> PrintSpec:
 
 
 def counted(w: World, slicer_mm: float) -> float:
-    """What the printer counts for `slicer_mm` of print moves."""
-    return slicer_mm * w.sim.settings.feed_ratio
-
-
-async def baseline(w: World) -> None:
-    records = await w.poll()
-    assert [(e["tool"], e["event"]) for e in events(records)] == [
-        (0, "baseline"),
-        (1, "baseline"),
-    ]
-    assert charges(records) == []
+    """What the printer counts for `slicer_mm` of moves past the gap."""
+    return slicer_mm * w.printer.feed_ratio
 
 
 async def finish(w: World) -> list[dict]:
@@ -64,7 +65,7 @@ async def test_t1_tool_changes_charge_each_tool(world: World):
     start0, start1 = w.counter_at(0), w.counter_at(1)
 
     # One tool change, T0 to T1, so only T1 is picked up: the purge must land on D, and
-    # a purge counted on the tool put down would show up as 30 mm more on A.
+    # a purge counted on the tool put down would show up as about 4 mm more on A.
     mark = w.mark()
     await w.start_print(PrintSpec([Segment(0, 300), Segment(1, 100)], duration_s=4, preheat_s=0.5))
     await finish(w)
@@ -73,12 +74,17 @@ async def test_t1_tool_changes_charge_each_tool(world: World):
     changes = [e.text for e in w.sim.events if e.text.startswith("tool change")]
     assert changes == ["tool change T0 -> T1"]
 
-    # 300 mm of T0 moves count 285 and 100 mm of T1 count 95, at the feed ratio, and the
-    # pickup purges toolchange_purge_mm on T1.
-    purge = w.sim.settings.toolchange_purge_mm
-    assert (counted(w, 300), counted(w, 100), purge) == (285, 95, 30)
-    assert w.charged(records, "A") == 285 == w.counter_at(0) - start0
-    assert w.charged(records, "D") == 95 + 30 == w.counter_at(1) - start1
+    # The stock profile's moves count too (`simulator.slicer`). The start purges each
+    # used tool 25 mm in the nozzle cleaner, and its auto-retract counts 8. T0 then primes
+    # 1.6 + 5.4907 mm; T1's pickup counts 1.6, then purges 4.1596 mm. At INDX's feed ratio,
+    # 550/576, T0's 340.0907 mm count 324.74, and T1's 138.7596 mm count 132.50. The
+    # counters read whole millimetres, from 1000 on T0 and 500 on T1.
+    slicer = w.printer.model.slicer
+    prime, purge = slicer.prime.mm, slicer.first_pick.mm
+    t0, t1 = 25 + 8 + 1.6 + prime + 300, 25 + 8 + 1.6 + purge + 100
+    assert (int(counted(w, t0)), int(counted(w, t1)), purge) == (324, 132, 4.1596)
+    assert w.charged(records, "A") == 324 == w.counter_at(0) - start0
+    assert w.charged(records, "D") == 132 == w.counter_at(1) - start1
     assert {r["tool"] for r in charges(records, w.spools["A"])} == {0}
     assert {r["tool"] for r in charges(records, w.spools["D"])} == {1}
 
@@ -116,20 +122,23 @@ async def test_t3_swap_on_one_tool_leaves_the_other(world: World):
     records = await w.poll()
     assert [(e["tool"], e["event"]) for e in events(records)] == [(1, "swap_staged")]
 
-    w.printer.extrude(TOOL1, 20)
+    w.printer.select_tool(TOOL1)  # Move E moves only the picked tool
+    w.printer.extrude(TOOL1, 20)  # 20 * 550 / 576 = 19.10: the counter reads 519
+    # The unload purges 2 and rams 17 first: 19 * 550 / 576 = 18.14, so 537.24.
     await w.unload(TOOL1)
     records = await w.poll()
     assert [(e["tool"], e["event"]) for e in events(records)] == [
         (1, "unload"),
         (1, "swap_committed"),
     ]
-    assert events(records, "swap_committed")[0]["message"] == f"swap done: spool {d} -> {c}"
-    assert w.charged(records, "D") == 20
+    assert event_fields(records, "swap_committed") == [{"from_spool": d, "to_spool": c}]
+    assert w.charged(records, "D") == 37
 
-    # No tag reader on an INDX: the load is from the menu's preset.
+    # No tag reader on an INDX: the load is from the menu's preset. It counts
+    # LOADS["8.10.0"], 43.92, on top of 537.24: 581.16.
     records = await w.swap_cycle(tool=TOOL1, source="preset", name=ASA[0])
     records += await w.poll()
-    assert w.charged(records, "C") == LOAD_MM
+    assert w.charged(records, "C") == 44
     assert charges(records, a) == []
 
     # Tool 0 saw none of it.
@@ -153,7 +162,8 @@ async def test_t4_idle_sensor_clear_on_a_picked_tool(world: World):
     await baseline(w)
 
     # Tool 1's filament is pulled out while the printer is off, so its type stays stored.
-    # The boot's idle clear runs on the selected tool, 0, which still has filament.
+    # The INDX starts with no tool picked, and a boot keeps that, so the boot's idle clear
+    # reads no tool. Picking T1 from the Pick/park menu then runs the clear on it.
     w.printer.set_power("off")
     w.printer.unload(TOOL1)
     w.printer.set_power("on")
@@ -168,8 +178,7 @@ async def test_t4_idle_sensor_clear_on_a_picked_tool(world: World):
         (1, "unload"),
         (1, "swap_unconfirmed"),
     ]
-    message = events(records, "swap_unconfirmed")[0]["message"]
-    assert message.startswith(f"filament unloaded but Spoolman still assigns spool {d};")
+    assert event_fields(records, "swap_unconfirmed") == [{"spool": d}]
     flag = await w.flag("D")
     assert flag is not None and w.locations[TOOL1] in flag
     assert await w.flag("A") is None
@@ -184,13 +193,14 @@ async def test_t5_tool_the_printer_does_not_report(world: World, caplog: pytest.
 
     # Disabled, or its dock not calibrated: tool 1 drops out of /api/v1/filament.
     w.printer.set_tool_enabled(TOOL1, False)
-    assert [t["index"] for t in w.printer.filament_json()["tools"]] == [0]
+    assert [t["index"] for t in prusalink.filament(w.printer)["tools"]] == [0]
+    w.printer.select_tool(0)  # Move E moves only the picked tool
     mark = w.mark()
     for _ in range(3):
         w.printer.extrude(0, 10)
         await w.poll()
     records = w.since(mark)
-    assert w.charged(records, "A") == 30
+    assert w.charged(records, "A") == 28  # 3 * 10 * 550 / 576 = 28.65
     assert charges(records, w.spools["D"]) == []
     assert events(records) == []
     assert [r.getMessage() for r in caplog.records].count(note) == 1
@@ -239,17 +249,23 @@ async def test_t7_reboot_restarts_every_tool(world: World):
     """Reboot on a multi-tool printer: each tool's counter restarts, and nothing is charged."""
     w = world
     await baseline(w)
+    # 10 * 550 / 576 = 9.55 and 20 * 550 / 576 = 19.10. Move E moves only the picked tool.
+    w.printer.select_tool(0)
     w.printer.extrude(0, 10)
+    w.printer.select_tool(TOOL1)
     w.printer.extrude(TOOL1, 20)
     records = await w.poll()
-    assert w.charged(records, "A") == 10 and w.charged(records, "D") == 20
+    assert w.charged(records, "A") == 9 and w.charged(records, "D") == 19
 
+    old_boot = w.printer.boot_id
     w.printer.reboot()
     assert w.counter_at(0) == 0 and w.counter_at(1) == 0
     records = await w.poll()
     reboots = events(records, "reboot")
     assert [e["tool"] for e in reboots] == [0, 1]
-    assert all("counters restart at 0" in e["message"] for e in reboots)
+    # Every poll charged its usage, so nothing was held to keep.
+    reboot = {"from_boot": old_boot, "to_boot": w.printer.boot_id, "kept_mm": 0}
+    assert event_fields(records, "reboot") == [reboot, reboot]
     assert charges(records) == []
     assert events(records, "unload") == []
 
@@ -257,3 +273,40 @@ async def test_t7_reboot_restarts_every_tool(world: World):
     records = await print_both(w)
     assert w.charged(records, "A") == w.counter_at(0)
     assert w.charged(records, "D") == w.counter_at(1)
+
+
+@pytest.mark.parametrize("world_model", ["1.4.1"], indirect=True)
+@pytest.mark.parametrize("world_mmu", [True], indirect=True)
+async def test_t12_two_color_mmu_print(world: World):
+    """Two-color MMU print: each slot's spool is charged its count, the change's feed too."""
+    w = world
+    await baseline(w)
+    assert w.printer.mmu.active and w.printer.selected_tool is None
+
+    # Slot 0 holds A's PLA and slot 1 D's PETG. The MK4S's MMU3 profile, from gap 0 after
+    # the boot: slot 0's start, 17 and the 53 mm purge line, then its 100 mm; at the change,
+    # PLA's ramming 20.9518 and one stamping's 15, then the firmware's feed of slot 1's
+    # filament, 189.9 + 7 + 50 less the 40 mm gap, 206.9, all on slot 0:
+    # 412.8518 * 0.95 = 392.21. Slot 1: the 32 mm load and PETG's first purge, 58.45, its
+    # 50 mm, and at the end the tower's last unload, PETG's ramming 22.045 and two
+    # stampings' 30: 192.495 * 0.95 = 182.87. The end's `M702` counts nothing from gap 40.
+    mark = w.mark()
+    spec = PrintSpec([Segment(0, 100, "PLA"), Segment(1, 50, "PETG")], duration_s=4)
+    await w.start_print(spec)
+    await finish(w)
+    await w.poll()
+    records = w.since(mark)
+    assert (w.counter_at(0), w.counter_at(1)) == (1392, 682)
+    assert w.charged(records, "A") == 392 and w.charged(records, "D") == 182
+    assert {r["tool"] for r in charges(records, w.spools["A"])} == {0}
+    assert {r["tool"] for r in charges(records, w.spools["D"])} == {1}
+    # The change isn't an unload, and the end unloads into the MMU with no type written.
+    assert [e.text for e in w.sim.events if e.text.startswith("tool change")] == [
+        "tool change none -> T0",
+        "tool change T0 -> T1",
+    ]
+    assert w.tool_at(0).unload_count == 0 and w.tool_at(1).unload_count == 0
+    assert w.printer.selected_tool is None
+    assert events(records) == []
+    assert await w.flag("A") is None
+    assert await w.flag("D") is None

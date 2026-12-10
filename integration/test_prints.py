@@ -9,18 +9,20 @@ from dataclasses import replace
 import pytest
 
 from integration.conftest import (
-    LOAD_MM,
     PETG,
     UUID_FIELD,
     World,
+    baseline,
     charged,
     charges,
+    event_fields,
     events,
     logged,
     print_spec,
 )
 from integration.faults import archive_spool
-from simulator.model import PrintSpec, Segment, State
+from simulator.model import JobPhase, PrintSpec, Reason, Segment, State
+from spoolman_prusalink.events import StagedAtPrint, SwapAssumed
 
 
 async def test_p2_runout_with_spoolman_updated_during_pause(world: World):
@@ -32,8 +34,8 @@ async def test_p2_runout_with_spoolman_updated_during_pause(world: World):
     start = w.tool.extruded
 
     # Scan, blip and preheat take 0.9 s, so this is a few tenths of a second of printing.
-    # The bridge sees a print start when the counter moves between two polls of the same
-    # job, and only a runout after that start counts as mid-print, so poll twice.
+    # The bridge sees a print start when the counter rises more than FIRST_EXTRUSION_MM
+    # past where it first saw the job, about 28 mm in the 0.3 s between these polls.
     w.printer.start_print(PrintSpec([Segment(0, 400)], duration_s=4, preheat_s=0.5))
     w.advance(1.2)
     assert w.printer.state is State.PRINTING and w.tool.extruded > start
@@ -60,16 +62,15 @@ async def test_p2_runout_with_spoolman_updated_during_pause(world: World):
     # The reload keeps the old type, as the firmware does: the printer shows A again.
     mark = w.mark()
     w.printer.load(0)
-    await w.run_until(lambda: w.printer.state is State.PAUSED, poll_every=1.0)
+    await w.run_until(lambda: w.printer.state is State.PRINTING, poll_every=1.0)
     assert w.material() == ("PLA", "#73737b", w.uuids["A"])
-    w.printer.resume()
     await w.run_until(
         lambda: w.printer.state is State.FINISHED and w.printer.job is None, poll_every=1.0
     )
     records = w.since(mark) + await w.poll()
     # Everything after the runout went to B; A got nothing more.
     assert w.charged(records, "A") == 0
-    assert w.charged(records, "B") == w.tool.extruded - at_runout
+    assert w.charged(records, "B") == w.counter - at_runout
     assert {r["spool_id"] for r in charges(w.since(0))} == {a, b}
 
     # Idle with the printer still showing A: the queued write of B runs now.
@@ -125,10 +126,9 @@ async def test_p2_runout_reload_keeps_the_old_tag(
         await w.restart()
 
     w.printer.load(0)
-    await w.run_until(lambda: w.printer.state is State.PAUSED, poll_every=1.0)
+    await w.run_until(lambda: w.printer.state is State.PRINTING, poll_every=1.0)
     assert w.material() == ("PLA", "#73737b", w.uuids["A"])
     assert w.tool.material.material_uuid is not None  # The reload kept A's tag.
-    w.printer.resume()
     await w.run_until(
         lambda: w.printer.state is State.FINISHED and w.printer.job is None, poll_every=1.0
     )
@@ -145,12 +145,6 @@ async def test_p2_runout_reload_keeps_the_old_tag(
 
 def warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
-
-
-async def baseline(w: World) -> None:
-    records = await w.poll()
-    assert len(events(records, "baseline")) == 1
-    assert charges(records) == []
 
 
 async def stage_b(w: World) -> None:
@@ -177,13 +171,14 @@ async def test_p8_cancelled_during_preheat_is_not_a_print_start(
     a, b = w.spools["A"], w.spools["B"]
     await baseline(w)
 
-    w.printer.extrude(0, 30)
-    await w.unload()
+    w.printer.extrude(0, 30)  # 30 * 0.95 = 28.5
+    await w.unload()  # It rams 23 first: 1028.5 + 23 * 0.95 = 1050.35.
     records = await w.poll()
     assert len(events(records, "swap_unconfirmed")) == 1
     await w.swap_cycle(source="tag", name=PETG[0], color=PETG[1])
     records = await w.poll()
-    assert w.charged(records, "A") == LOAD_MM
+    # LOADS["8.1.0"], 78.85, on top of 1050.35: 1129.20, so 1129 - 1050 = 79.
+    assert w.charged(records, "A") == 79
     # A is still active and the printer shows B's tag, so that poll wrote A back.
     await w.run_until(lambda: w.printer.job is None)
 
@@ -203,11 +198,9 @@ async def test_p8_cancelled_during_preheat_is_not_a_print_start(
     await w.move("A", w.shelf)
     await w.move("B", w.tool_location)
     records = await w.poll()
-    assert [e["message"] for e in events(records, "swap_confirmed")] == [
-        f"swap confirmed: {LOAD_MM} mm moved from spool {a} to {b}"
-    ]
-    assert w.charged(records, "B") == LOAD_MM
-    assert w.charged(records, "A") == -LOAD_MM
+    assert event_fields(records, "swap_confirmed") == [{"mm": 79, "from_spool": a, "to_spool": b}]
+    assert w.charged(records, "B") == 79
+    assert w.charged(records, "A") == -79
 
     w.printer.cancel()
     records = await finish(w, State.STOPPED)
@@ -216,6 +209,80 @@ async def test_p8_cancelled_during_preheat_is_not_a_print_start(
     assert events(w.since(0), "swap_assumed") == []
     assert not any("provisionally" in m for m in warnings(caplog))
     assert await w.flag("A") is None
+
+
+async def test_p8_cancel_ramming_is_not_a_print_start(world: World):
+    """A cancel's ramming in preheat isn't a print start: a later Spoolman fix confirms."""
+    w = world
+    a, b = w.spools["A"], w.spools["B"]
+    await baseline(w)
+
+    await w.unload()  # Auto-retracted since the baseline's load: a cold unload.
+    records = await w.poll()
+    assert len(events(records, "swap_unconfirmed")) == 1
+    await w.swap_cycle(source="preset", name="PLA")
+    await w.poll()
+    await w.run_until(lambda: w.printer.job is None)
+    # Fed since the reload's auto-retract, so the cancel rams the whole sequence.
+    w.printer.extrude(0, 30)
+    await w.run_until(lambda: w.tool.process is None)
+    await w.poll()
+
+    w.printer.start_print(print_spec())
+    w.advance(0.5)
+    assert w.printer.state is State.PRINTING and w.printer.job is not None
+    records = await w.poll()
+    assert events(records) == []
+    mark, start = w.mark(), w.counter
+    w.printer.cancel()
+    records = await w.run_until(lambda: w.printer.job is None, poll_every=0.1)
+    records += await w.poll()
+    # The auto-retract's 23 mm at 0.95, 21.85, counted while the job parks.
+    assert w.counter - start in (21, 22)
+    assert w.charged(w.since(mark), "A") == w.counter - start
+    assert events(w.since(mark), "swap_assumed") == []
+    assert "assumed reloaded" not in (await w.flag("A") or "")
+
+    # Spoolman is fixed after the cancel: the swap is still open, so this confirms it.
+    await w.move("A", w.shelf)
+    await w.move("B", w.tool_location)
+    records = await w.poll()
+    confirmed = event_fields(records, "swap_confirmed")
+    assert [(e["from_spool"], e["to_spool"]) for e in confirmed] == [(a, b)]
+
+
+async def test_p8_preview_load_is_not_a_print_start(world: World):
+    """A load at the preview, unpolled, then a cancel in preheat: no print start (BF23)."""
+    w = world
+    a, b = w.spools["A"], w.spools["B"]
+    await baseline(w)
+    await w.unload()
+    records = await w.poll()
+    assert len(events(records, "swap_unconfirmed")) == 1
+
+    # A print on the empty tool: the preview warns, then asks for a load.
+    w.printer.start_print(PrintSpec([Segment(0, 400, "PLA")], duration_s=4, preheat_s=0.5))
+    w.station.tick_until(lambda: w.printer.job.waits_for(Reason.PREVIEW))
+    await w.poll()
+    w.printer.tap_through()
+    assert w.printer.job.phase is JobPhase.WAIT_LOAD
+    mark = w.mark()
+    # No poll during the load, which counts while the printer reads BUSY with no job.
+    w.printer.load(0, source="preset", name="PLA")
+    w.station.tick_until(lambda: w.printer.job.phase is JobPhase.PREHEAT)
+    await w.poll()
+    job = w.printer.job
+    w.printer.cancel()
+    await w.run_until(lambda: w.printer.job is not job, poll_every=0.1)
+    assert events(w.since(mark), "swap_assumed") == []
+    # The load and the cancel's ramming went to A, as usage since the unload.
+    assert w.charged(w.since(mark), "A") > 0
+
+    await w.move("A", w.shelf)
+    await w.move("B", w.tool_location)
+    records = await w.poll()
+    confirmed = event_fields(records, "swap_confirmed")
+    assert [(e["from_spool"], e["to_spool"]) for e in confirmed] == [(a, b)]
 
 
 async def test_p9_restart_after_a_failure_is_a_new_print_start(
@@ -227,12 +294,12 @@ async def test_p9_restart_after_a_failure_is_a_new_print_start(
     a, b = w.spools["A"], w.spools["B"]
     await baseline(w)
     await stage_b(w)
-    msg = f"print started while spool {b} is staged but not loaded; charging spool {a}"
+    msg = StagedAtPrint(staged=b, active=a).message
 
     start = w.counter
     mark = w.mark()
     records = await w.start_print(print_spec())
-    assert [e["message"] for e in events(records, "staged_at_print")] == [msg]
+    assert event_fields(records, "staged_at_print") == [{"staged": b, "active": a}]
     first = w.printer.job.id
 
     # The print fails part way and is cancelled.
@@ -243,7 +310,7 @@ async def test_p9_restart_after_a_failure_is_a_new_print_start(
 
     records = await w.start_print(print_spec())
     assert w.printer.job.id != first
-    assert [e["message"] for e in events(records, "staged_at_print")] == [msg]
+    assert event_fields(records, "staged_at_print") == [{"staged": b, "active": a}]
     await finish(w)
     records = w.since(mark) + await w.poll()
 
@@ -304,17 +371,19 @@ async def test_p10_spoolman_changed_mid_print_is_staged(world: World):
     assert w.charged(records, "B") == 0
     w.printer.dismiss()
 
+    # 1000, the print's 380 and its end's 23 mm ram, 21.85: 1401.85. The ram left the
+    # filament 55 mm retracted, so the extrude feeds 15 past the gap first, and the unload
+    # rams 23: (15 + 10 + 23) * 0.95 = 45.6, so 1447.45.
     w.printer.extrude(0, 10)
     await w.unload()
     records = await w.poll()
-    assert [e["message"] for e in events(records, "swap_committed")] == [
-        f"swap done: spool {a} -> {b}"
-    ]
-    assert w.charged(records, "A") == 10
+    assert event_fields(records, "swap_committed") == [{"from_spool": a, "to_spool": b}]
+    assert w.charged(records, "A") == 46
 
     records = await w.swap_cycle(poll_every=0.3, source="tag", name=PETG[0], color=PETG[1])
     records += await w.poll()
-    assert w.charged(records, "B") == LOAD_MM
+    # LOADS["8.1.0"], 78.85, on top of 1447.45: 1526.30, so 1526 - 1447 = 79.
+    assert w.charged(records, "B") == 79
     assert w.charged(records, "A") == 0
 
 
@@ -339,21 +408,27 @@ async def test_p12_power_panic_resume_keeps_the_job(world: World, caplog: pytest
     assert logged(caplog, logging.WARNING, "unreachable")
     w.advance(3.0)
 
+    old_boot = w.printer.boot_id
     w.printer.set_power("on", resume=True)
-    # Recovery: BUSY with the nozzle clean's 25 mm purge, PAUSED while unparking, PRINTING.
-    records = await w.run_until(lambda: w.printer.state is not State.BUSY, poll_every=0.5)
-    assert w.printer.state is State.PAUSED and w.counter == 25
+    # The printer boots IDLE with no job and resumes the print 1.5 s later.
+    assert w.printer.state is State.IDLE and w.printer.job is None
+    records = await w.run_until(lambda: w.printer.state is State.BUSY, poll_every=0.5)
+    # Recovery: BUSY, PAUSED while unparking, PRINTING. The end of BUSY feeds back the 8 mm
+    # the cut retracted, which counts 8 * 0.95 = 7.6 from 0.
+    records += await w.run_until(lambda: w.printer.state is not State.BUSY, poll_every=0.5)
+    assert w.printer.state is State.PAUSED and w.counter == 7
     records += await w.run_until(lambda: w.printer.state is State.PRINTING, poll_every=0.5)
     assert w.printer.job.id == job
-    reboots = events(records, "reboot")
-    assert len(reboots) == 1 and "counters restart at 0" in reboots[0]["message"]
-    assert logged(caplog, logging.INFO, "reachable again")
+    # The printing the bridge never saw is lost with the counter, not held.
+    assert event_fields(records, "reboot") == [
+        {"from_boot": old_boot, "to_boot": w.printer.boot_id, "kept_mm": 0}
+    ]
+    assert logged(caplog, logging.WARNING, "reachable again")
     assert events(records, "staged_at_print") == []
     # The reboot flags the staged spool, as row S9 says.
-    assert len(events(records, "staged_at_reboot")) == 1
-    assert f"spool {b} is staged" in events(records, "staged_at_reboot")[0]["message"]
+    assert event_fields(records, "staged_at_reboot") == [{"staged": b, "active": a}]
 
-    # After the reboot A is charged the counter from 0, the nozzle clean's purge included.
+    # After the reboot A is charged the counter from 0, the feed-back included.
     await finish(w)
     records = w.since(mark) + await w.poll()
     assert len(events(records, "staged_at_print")) == 1
@@ -370,15 +445,14 @@ async def to_mid_print(w: World) -> tuple[int, list[dict]]:
     return start, records
 
 
-async def reload_and_resume(w: World) -> list[dict]:
-    """Reload the type the unload left, as a runout's reload does, then resume.
+async def reload_after_runout(w: World) -> list[dict]:
+    """Reload the type the unload left, as a runout's reload does. The print resumes by itself.
 
     Polls every second, as during a real pause, and returns what the polls wrote.
     """
     w.printer.load(0)
-    records = await w.run_until(lambda: w.printer.state is State.PAUSED, poll_every=1.0)
+    records = await w.run_until(lambda: w.tool.process is None, poll_every=1.0)
     assert w.material() == ("PLA", "#73737b", w.uuids["A"])
-    w.printer.resume()
     return records
 
 
@@ -424,7 +498,7 @@ async def test_p3_runout_with_spoolman_updated_after_the_print(world: World):
     # The reload and the rest of the print, with Spoolman left alone: the same job carries
     # on, so it isn't a print start and the swap stays open.
     mark = w.mark()
-    await reload_and_resume(w)
+    await reload_after_runout(w)
     await finish(w)
     records = w.since(mark) + await w.poll()
     assert events(records) == []
@@ -437,8 +511,8 @@ async def test_p3_runout_with_spoolman_updated_after_the_print(world: World):
     await w.move("B", w.tool_location)
     records = await w.poll()
     since_runout = w.counter - at_runout
-    assert [e["message"] for e in events(records, "swap_confirmed")] == [
-        f"swap confirmed: {since_runout} mm moved from spool {a} to {b}"
+    assert event_fields(records, "swap_confirmed") == [
+        {"mm": since_runout, "from_spool": a, "to_spool": b}
     ]
     assert w.charged(records, "B") == since_runout
     assert w.charged(records, "A") == -since_runout
@@ -465,7 +539,7 @@ async def test_p4_runout_reloaded_with_no_spoolman_change(
     records = await w.poll()
     assert len(events(records, "swap_unconfirmed")) == 1
     at_runout = w.tool.extruded_at_unload
-    await reload_and_resume(w)
+    await reload_after_runout(w)
     await finish(w)
     await w.poll()
     w.printer.dismiss()
@@ -473,11 +547,10 @@ async def test_p4_runout_reloaded_with_no_spoolman_change(
 
     # The next print's first extrusion closes the swap as the same spool, provisionally.
     records = await w.start_print(print_spec())
-    msg = (
-        "print started with no Spoolman change since the unload; assuming "
-        f"spool {a} was reloaded and charging it provisionally"
-    )
-    assert [e["message"] for e in events(records, "swap_assumed")] == [msg]
+    msg = SwapAssumed(spool=a, job=None).message
+    assert event_fields(records, "swap_assumed") == [
+        {"spool": a, "job": w.printer.job.id, "returned": False}
+    ]
     assert logged(caplog, logging.WARNING, f"[{w.tool_location}] {msg}")
     provisional = w.counter - at_runout
     flag = await w.flag("A")
@@ -490,9 +563,8 @@ async def test_p4_runout_reloaded_with_no_spoolman_change(
     w.printer.extrude(0, 10)
     await w.unload()
     records = await w.poll()
-    assert [e["message"] for e in events(records, "provisional_kept")] == [
-        f"unload keeps the {w.tool.extruded_at_unload - at_runout} mm charged "
-        f"provisionally to spool {a}"
+    assert event_fields(records, "provisional_kept") == [
+        {"mm": w.tool.extruded_at_unload - at_runout, "spool": a}
     ]
     assert len(events(records, "swap_unconfirmed")) == 1
     flag = await w.flag("A") or ""
@@ -527,7 +599,7 @@ async def test_p5_planned_color_changes_are_unloads(world: World):
 
     # The second change isn't recorded in Spoolman, and stays open past the print.
     mark = w.mark()
-    await reload_and_resume(w)
+    await reload_after_runout(w)
     await w.run_until(lambda: w.printer.state is State.ATTENTION, poll_every=1.0)
     await w.poll()
     assert len(events(w.since(mark), "unload")) == 1
@@ -535,7 +607,7 @@ async def test_p5_planned_color_changes_are_unloads(world: World):
     second = w.tool.extruded_at_unload
     flag = await w.flag("B")
     assert flag is not None and "mid-print with" in flag
-    await reload_and_resume(w)
+    await reload_after_runout(w)
     await finish(w)
     await w.poll()
 
@@ -554,8 +626,8 @@ async def test_p5_planned_color_changes_are_unloads(world: World):
     await w.move("C", w.tool_location)
     records = await w.poll()
     since_second = w.counter - second
-    assert [e["message"] for e in events(records, "swap_confirmed")] == [
-        f"swap confirmed: {since_second} mm moved from spool {b} to {c}"
+    assert event_fields(records, "swap_confirmed") == [
+        {"mm": since_second, "from_spool": b, "to_spool": c}
     ]
     records = w.since(0)
     assert w.charged(records, "B") == second - first
@@ -576,12 +648,17 @@ async def test_p6_jam_is_an_unconfirmed_swap_and_its_purge_is_charged(world: Wor
     assert len(events(records, "swap_unconfirmed")) == 1
     at_jam = w.tool.extruded_at_unload
 
-    # The reload after a jam purges 60 mm more than a load.
+    # The reload after a jam purges 60 mm more than a load. Past the 40 mm gap: the 20 mm
+    # fast load and the 40 + 60 mm purge, times 0.95. The retract, prime and retract after
+    # it move only within the gap. The change ends with its reload, and the print's own
+    # extrusion in the rest of the tick that ends it counts too.
+    fed = w.printer.job.fed_mm
     mark = w.mark()
-    await reload_and_resume(w)
-    assert w.counter - at_jam == LOAD_MM + 60
+    await reload_after_runout(w)
+    ran = w.printer.job.fed_mm - fed
+    assert w.counter - at_jam == int((120 + ran) * 0.95)
     records = w.since(mark) + await w.poll()
-    assert w.charged(records, "A") == LOAD_MM + 60
+    assert w.charged(records, "A") == w.counter - at_jam
 
     await finish(w)
     records = w.since(0) + await w.poll()

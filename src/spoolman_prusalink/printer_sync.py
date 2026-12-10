@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .color import same_color
 from .models import Material, Spool
@@ -17,18 +17,26 @@ from .models import Material, Spool
 
 @dataclass(frozen=True)
 class PrinterModel:
-    name: str  # What `M862.3 P"..."` checks for. The firmware compares it exactly.
+    # What the job's `M862.3 P"..."` names. The printer accepts any name in its
+    # compatibility group, so naming the model itself always passes.
+    name: str
     unsupported: str | None = None  # Why the bridge can't run it, or None.
     uuids: bool = False  # Whether `M865.1` stores an instance UUID (`HAS_ANFC`).
 
 
+# The only tool that holds an instance UUID, on a model with `uuids`: `M865.1 I0` sets it,
+# and the tag reader reports one there.
+UUID_TOOL = 0
+
 _NO_COUNTERS = "its firmware doesn't report usage counters in /api/v1/filament"
 _MULTI_TOOL = "multi-tool printers aren't supported yet"
+_IX = "the iX isn't supported yet"
 
 # Printer type codes, as `/api/version` reports them in `printer`. From
 # `include/common/printer_model_data.hpp` and `ProjectOptions.cmake` in the firmware: the
-# filament tracker is in the MK4 build (MK4, MK4S, MK3.9, MK3.9S), the Core One and the
-# Core One L; ANFC, which keeps UUIDs, only in the last two.
+# builds without the filament tracker (MK3.5, MINI, XL dev kit) report no usage counters;
+# ANFC, which keeps UUIDs, is only in the Core One (and its Oak edition) and Core One L
+# builds. `script/firmware-check` compares this table with the firmware source.
 PRINTER_MODELS = {
     "1.3.5": PrinterModel("MK3.5", _NO_COUNTERS),
     "1.3.6": PrinterModel("MK3.5S", _NO_COUNTERS),
@@ -38,9 +46,11 @@ PRINTER_MODELS = {
     "1.4.1": PrinterModel("MK4S"),
     "2.1.0": PrinterModel("MINI", _NO_COUNTERS),
     "3.1.0": PrinterModel("XL", _MULTI_TOOL),
+    "3.1.1": PrinterModel("XLP", _MULTI_TOOL),
     "5.1.0": PrinterModel("XL", _MULTI_TOOL),
-    "4.1.0": PrinterModel("iX", _MULTI_TOOL),
+    "4.1.0": PrinterModel("iX", _IX),
     "7.1.0": PrinterModel("COREONE", uuids=True),
+    "7.2.0": PrinterModel("COREONEOAK", uuids=True),
     "8.1.0": PrinterModel("COREONEL", uuids=True),
     "7.10.0": PrinterModel("COREONEINDX", _MULTI_TOOL),
     "8.10.0": PrinterModel("COREONEL-INDX", _MULTI_TOOL),
@@ -60,42 +70,13 @@ def default_preamble(model: PrinterModel) -> tuple[str, ...]:
     )
 
 
-COREONEL_PREAMBLE = default_preamble(PRINTER_MODELS["8.1.0"])
-
-_MODEL_CHECK = re.compile(r'^\s*M862\.3\s+P\s*"([^"]+)"', re.IGNORECASE)
-
-
-def preamble_model(preamble: tuple[str, ...] | list[str]) -> str | None:
-    """Return the model name the preamble's `M862.3 P"..."` line checks for."""
-    for line in preamble:
-        m = _MODEL_CHECK.match(line)
-        if m:
-            return m.group(1)
-    return None
-
-
-def model_problem(
-    printer_type: str | None, preamble: tuple[str, ...] | list[str] | None
-) -> str | None:
-    """Return why the bridge can't write to this printer, or None if it can.
-
-    `preamble` is the configured override, or None for the model's default. A job
-    whose `M862.3` names another model stops on the printer's compatibility warning
-    until someone taps through it, so the name has to match exactly. The firmware also
-    accepts the model's MMU3 variant name.
-    """
+def model_problem(printer_type: str | None) -> str | None:
+    """Return why the bridge can't write to this printer, or None if it can."""
     model = PRINTER_MODELS.get(printer_type or "")
     if model is None:
         return f"printer type {printer_type!r} isn't one the bridge knows"
     if model.unsupported:
         return f"{model.name} isn't supported: {model.unsupported}"
-    if preamble is None:
-        return None
-    wanted = preamble_model(preamble)
-    if wanted is None:
-        return f"gcode_preamble has no M862.3 model check; set one for {model.name}"
-    if wanted not in (model.name, f"{model.name}MMU3"):
-        return f"gcode_preamble is for {wanted} but the printer is {model.name}"
     return None
 
 
@@ -103,8 +84,8 @@ def model_problem(
 class Preset:
     nozzle: int
     bed: int
+    chamber: tuple[int, int, int]  # (target, min, max); only the Core One has a chamber.
     preheat: int = 170
-    chamber: tuple[int, int, int] | None = None  # (target, min, max), Core One only.
     filtration: bool = False
     flexible: bool = False
 
@@ -114,7 +95,8 @@ class Preset:
 # parameter to the defaults in the firmware's `filament.hpp` (nozzle 215, preheat 170,
 # bed 60, everything else unset or off), and `J` (inherit a preset) is ignored on these
 # models, so the job writes each value. PPS and PPA are left out: they need the HT
-# idler-door setting, which `M865` can't set.
+# idler-door setting, which `M865` can't set. `script/firmware-check` compares these
+# and the defaults with the firmware source.
 PRESETS = {
     "PLA": Preset(215, 60, chamber=(20, 15, 38)),
     "PETG": Preset(230, 85, chamber=(30, 15, 45)),
@@ -129,7 +111,9 @@ PRESETS = {
     "PVA": Preset(210, 60, preheat=160, chamber=(25, 15, 38)),
     "BVOH": Preset(210, 60, preheat=160, chamber=(25, 15, 38)),
 }
-PRESET_ALIASES = {"TPU": "FLEX", "TPE": "FLEX"}
+# Material names written as another preset. `script/firmware-check` compares them with the
+# tag names the firmware loads as another preset.
+PRESET_ALIASES = {"TPU": "FLEX"}
 # In the firmware only the PPS and PPA presets set `requires_ht_idler_door`, and `M865`
 # has no parameter for it, so an ad-hoc filament with these names would load without it.
 HT_IDLER_DOOR = frozenset({"PPS", "PPA"})
@@ -217,15 +201,129 @@ class ToolWrite:
     uuid: str | None  # Instance UUID to write, on tool 0 only.
 
 
-def filament_lines(write: ToolWrite) -> list[str]:
-    """Return the `M865`/`M865.1` lines that load `write.spool` as an ad-hoc filament.
+@dataclass(frozen=True)
+class WrittenFilament:
+    """Every parameter one write sets on a tool, as `M865` and `M865.1` take them.
 
-    `R` resets every parameter, so the line gives them all: from the material's
-    firmware preset, with Spoolman's extruder and bed temperatures taking priority.
-    A material that isn't a preset needs both temperatures in Spoolman. PPS and PPA
-    can't be written at all.
+    The bridge saves this as its last write to the tool. Comparing it with the write a
+    spool needs now shows an edit in Spoolman, and comparing it with what the printer
+    reports shows a change made on the printer.
     """
-    spool, tool = write.spool, write.tool
+
+    name: str
+    nozzle: int
+    bed: int
+    preheat: int | None = None  # None isn't written, which leaves `DEFAULT_PREHEAT`.
+    chamber: tuple[int, int, int] | None = None  # (target, min, max), from a preset.
+    filtration: bool = False
+    flexible: bool = False
+    color: str | None = None  # As "#rrggbb".
+    uuid: str | None = None  # The instance UUID, in lowercase. On `UUID_TOOL` only.
+
+    @property
+    def temperatures(self) -> Temperatures:
+        """The temperatures the printer reports after this write."""
+        preheat = DEFAULT_PREHEAT if self.preheat is None else self.preheat
+        return Temperatures(self.nozzle, preheat, self.bed)
+
+    def lines(self, tool: int) -> list[str]:
+        """Return the G-code lines that write this filament to `tool`.
+
+        `R` resets every parameter, so the first line gives them all.
+        """
+        parts = ["M865 X R", f'N"{self.name}"', f"T{self.nozzle}", f"B{self.bed}"]
+        if self.preheat is not None:
+            parts.append(f"P{self.preheat}")
+        if self.chamber is not None:
+            target, low, high = self.chamber
+            parts.append(f"C{target} D{low} E{high}")
+        if self.filtration:
+            parts.append("F1")
+        if self.flexible:
+            parts.append("G1")
+        if self.color:
+            parts.append(f'O"{self.color}"')
+        parts.append(f"L{tool}")
+        lines = [" ".join(parts)]
+        if self.uuid:
+            lines.append(f'M865.1 I{UUID_TOOL} C"{self.uuid}"')
+        return lines
+
+    def to_json(self) -> dict:
+        return {
+            "name": self.name,
+            "nozzle": self.nozzle,
+            "bed": self.bed,
+            "preheat": self.preheat,
+            "chamber": None if self.chamber is None else list(self.chamber),
+            "filtration": self.filtration,
+            "flexible": self.flexible,
+            "color": self.color,
+            "uuid": self.uuid,
+        }
+
+    @classmethod
+    def from_json(cls, data: dict) -> WrittenFilament:
+        chamber = data["chamber"]
+        if chamber is not None:
+            target, low, high = chamber
+            chamber = (int(target), int(low), int(high))
+        return cls(
+            name=data["name"],
+            nozzle=int(data["nozzle"]),
+            bed=int(data["bed"]),
+            preheat=None if data["preheat"] is None else int(data["preheat"]),
+            chamber=chamber,
+            filtration=bool(data["filtration"]),
+            flexible=bool(data["flexible"]),
+            color=data["color"],
+            uuid=data["uuid"],
+        )
+
+
+@dataclass(frozen=True)
+class WriteState:
+    """Where the bridge is with writing a tool's active spool to the printer."""
+
+    # The printer should show the active spool once idle: set when the active spool
+    # changes or the tool unloads, and cleared when a poll sees the printer match.
+    due: bool = False
+    attempts: int = 0  # Sync jobs run since the write became due.
+    # What the bridge last wrote to the tool, so an edit in Spoolman can be told apart
+    # from a change on the printer. None when the bridge hasn't written this tool.
+    written: WrittenFilament | None = None
+    # The latest sync job was last seen waiting at a question on the printer's screen,
+    # so if it's gone and the printer still differs, the question was declined or
+    # refused: the bridge flags it and doesn't upload again (W5).
+    asked: bool = False
+
+    def resync(self) -> WriteState:
+        """The active spool changed or the tool unloaded: a write is due."""
+        return replace(self, due=True, attempts=0, asked=False)
+
+    def settled(self) -> WriteState:
+        """Nothing is to be written: the printer matches, or the tool is left alone."""
+        return replace(self, due=False, attempts=0, asked=False)
+
+    def retry(self) -> WriteState:
+        """The write the bridge gave up on changed in Spoolman: write it again."""
+        return replace(self, due=True, attempts=0, asked=False)
+
+    def wrote(self, filament: WrittenFilament) -> WriteState:
+        """A sync job wrote `filament`. It stays due until a poll sees the printer
+        match, so a write that hasn't shown yet isn't drift and one that didn't take
+        is retried (W5)."""
+        return WriteState(due=True, attempts=self.attempts + 1, written=filament)
+
+
+def filament_for(write: ToolWrite) -> WrittenFilament:
+    """Return what loading `write.spool` as an ad-hoc filament sets on the tool.
+
+    The values come from the material's firmware preset, with Spoolman's extruder and
+    bed temperatures taking priority. A material that isn't a preset needs both
+    temperatures in Spoolman. PPS and PPA can't be written at all.
+    """
+    spool = write.spool
     name = printer_name(spool)
     if name is None:
         raise CannotSync(f"spool {spool.id} has no material or name to write")
@@ -238,24 +336,22 @@ def filament_lines(write: ToolWrite) -> list[str]:
     temps = temperatures(spool)
     key = preset_for(spool)
     preset = PRESETS.get(key) if key else None
-    parts = ["M865 X R", f'N"{name}"', f"T{temps.nozzle}", f"B{temps.bed}"]
-    if preset:
-        parts.append(f"P{temps.preheat}")
-        if preset.chamber:
-            target, low, high = preset.chamber
-            parts.append(f"C{target} D{low} E{high}")
-        if preset.filtration:
-            parts.append("F1")
-        if preset.flexible:
-            parts.append("G1")
-    color = _color(spool)
-    if color:
-        parts.append(f'O"{color}"')
-    parts.append(f"L{tool}")
-    lines = [" ".join(parts)]
-    if tool == 0 and write.uuid:
-        lines.append(f'M865.1 I0 C"{_uuid(spool, write.uuid)}"')
-    return lines
+    return WrittenFilament(
+        name=name,
+        nozzle=temps.nozzle,
+        bed=temps.bed,
+        preheat=temps.preheat if preset else None,
+        chamber=preset.chamber if preset else None,
+        filtration=bool(preset and preset.filtration),
+        flexible=bool(preset and preset.flexible),
+        color=_color(spool),
+        uuid=_uuid(spool, write.uuid) if write.tool == UUID_TOOL and write.uuid else None,
+    )
+
+
+def filament_lines(write: ToolWrite) -> list[str]:
+    """Return the `M865`/`M865.1` lines that load `write.spool` as an ad-hoc filament."""
+    return filament_for(write).lines(write.tool)
 
 
 def _uuid(spool: Spool, value: str) -> str:
@@ -275,39 +371,18 @@ def _uuid(spool: Spool, value: str) -> str:
     return canonical
 
 
-def printer_matches_write(material: Material, written: str, uuids: bool) -> bool:
-    """Whether the printer still reports what `written` (from `filament_lines`) set.
+def printer_matches_write(material: Material, written: WrittenFilament, uuids: bool) -> bool:
+    """Whether the printer still reports what the bridge's last write set.
 
     Compares what the printer reports: name, color, temperatures and UUID.
     """
-    name = re.search(r'\bN"([^"]*)"', written)
-    color = re.search(r'\bO"(#[0-9a-f]{6})"', written)
-    uuid = re.search(r'^M865\.1 I0 C"([^"]+)"', written, re.MULTILINE)
-    if name is None or material.name.casefold() != name.group(1).casefold():
+    if material.name.casefold() != written.name.casefold():
         return False
-    if not same_color(material.color, color.group(1) if color else None):
+    if not same_color(material.color, written.color):
         return False
-    if _written_temperatures(written) != _reported_temperatures(material):
+    if written.temperatures != _reported_temperatures(material):
         return False
-    if uuids:
-        want = uuid.group(1).lower() if uuid else ""
-        if (material.instance_uuid or "").lower() != want:
-            return False
-    return True
-
-
-def _written_temperatures(written: str) -> Temperatures | None:
-    line = written.splitlines()[0] if written else ""
-    nozzle = re.search(r"\sT(\d+)\b", line)
-    bed = re.search(r"\sB(\d+)\b", line)
-    preheat = re.search(r"\sP(\d+)\b", line)
-    if nozzle is None or bed is None:
-        return None
-    return Temperatures(
-        int(nozzle.group(1)),
-        int(preheat.group(1)) if preheat else DEFAULT_PREHEAT,
-        int(bed.group(1)),
-    )
+    return not uuids or (material.instance_uuid or "").lower() == (written.uuid or "")
 
 
 def _reported_temperatures(material: Material) -> Temperatures:

@@ -5,46 +5,60 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .accounting import ToolState
+from .conditions import Condition
+from .printer_sync import WriteState
+from .records import Outbox
+from .tags import SeenTag
 
 
 @dataclass
 class Runout:
-    """A runout flag, and the spool's weights in Spoolman as the bridge last knew them.
+    """A runout flag: a spool that unloaded mid-print while Spoolman showed plenty left.
+
+    `location` is the tool's, and `remaining` is the grams Spoolman showed then.
 
     `net` and `used` start as the weights when the flag was set, and `used` follows the
     bridge's own charges. Any other change to either is the user editing the weight,
-    which answers the flag. None means not known yet.
+    which answers the flag.
     """
 
-    text: str
-    net: float | None = None
-    used: float | None = None
-    printer: str | None = None  # Whose tool it ran out in.
+    location: str
+    remaining: float
+    net: float
+    used: float
+
+    @property
+    def flag(self) -> str:
+        return (
+            f"{self.location}: unloaded mid-print with {self.remaining:.0f} g left in "
+            "Spoolman. If it ran out, its usage is probably on another spool: check "
+            "recent swaps, then correct this spool's weight, which clears this. The "
+            "filament may also have jammed or tangled. Ignore this after a planned "
+            "color change."
+        )
 
 
 @dataclass
 class PrinterState:
     tools: dict[int, ToolState] = field(default_factory=dict)
-    # The flag texts this printer's tools last asked for, by spool. They stand in while
-    # the printer can't be read, so an outage doesn't clear its flags in Spoolman.
-    flags: dict[int, list[str]] = field(default_factory=dict)
-    # By tool: the instance UUID the printer last reported while the active spool was
-    # certain, that spool (None once an unload other than a runout in a print the
-    # bridge saw start makes it unknown), and
-    # whether the tool had a runout since. Kept so a runout reload of one spool's tag
-    # isn't taken for the next spool's after a restart.
-    seen_uuids: dict[int, tuple[str, int | None, bool]] = field(default_factory=dict)
+    # By tool: its conditions as of the last poll that read the printer. Their flags
+    # stand while the printer can't be read, so an outage doesn't clear them in Spoolman.
+    conditions: dict[int, list[Condition]] = field(default_factory=dict)
+    # By tool: what the tool's instance UUID was last seen with. Kept so a runout reload
+    # of one spool's tag isn't taken for the next spool's after a restart.
+    seen_tags: dict[int, SeenTag] = field(default_factory=dict)
+    # By tool: where the bridge is with writing the tool's active spool to the printer.
+    writes: dict[int, WriteState] = field(default_factory=dict)
 
 
 @dataclass
 class State:
     # By printer name. Everything else here is keyed by spool and shared by every printer.
     printers: dict[str, PrinterState] = field(default_factory=dict)
-    # Charges computed but not yet accepted by Spoolman, oldest first. Each is a ledger
-    # record with `printer`, `tool`, `spool_id` and `use_length`. Saving them with the
-    # tool state in one transaction means a crash can't advance `charged` without the
-    # charge surviving.
-    outbox: list[dict] = field(default_factory=list)
+    # Charges computed but not yet accepted by Spoolman. Saving them with the tool state
+    # in one transaction means a crash can't advance `charged` without the charge
+    # surviving.
+    outbox: Outbox = field(default_factory=Outbox)
     # Spools whose flag field the bridge has set, so it clears only its own flags.
     flagged: list[int] = field(default_factory=list)
     # Flags for spools that ran out mid-print while Spoolman showed plenty left, by
@@ -52,7 +66,7 @@ class State:
     # when the user edits the spool's weight in Spoolman.
     runouts: dict[int, Runout] = field(default_factory=dict)
     # Spools whose claim the bridge has handled while the box still shows ticked, so a
-    # claim is handled once even if clearing the box fails, or in dry-run mode.
+    # claim is handled once even if clearing the box fails.
     claimed: list[int] = field(default_factory=list)
 
     def tools(self, printer: str) -> dict[int, ToolState]:

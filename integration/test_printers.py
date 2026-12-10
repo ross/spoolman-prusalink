@@ -1,6 +1,6 @@
-"""Two printers against one Spoolman: docs/scenarios.md rows X1 to X16.
+"""Two printers against one Spoolman: docs/scenarios.md rows X1 to X18.
 
-Printer "it" plays the rows' printer A: location `<prefix> T` (the rows' `LA`), spool A
+Printer "it" plays the rows' printer A: location `<prefix>` (the rows' `LA`), spool A
 loaded. Printer "b" plays printer B: location `<prefix> LB`, spool E loaded. Both are
 Core One Ls on one simulation, so `w.advance()` and `w.run_until()` move both.
 """
@@ -16,13 +16,19 @@ import pytest
 from integration.conftest import (
     ASA,
     CLAIM_FIELD,
-    LOAD_MM,
     PLA,
+    PrintSpec,
+    Segment,
     World,
+    baseline,
     charged,
     charges,
+    count,
+    event_fields,
     events,
     logged,
+    logged_once,
+    messages,
     print_spec,
 )
 from integration.printers import printer_of
@@ -39,17 +45,6 @@ def kinds(records: list[dict]) -> list[tuple[str, str]]:
     return [(e["printer"], e["event"]) for e in events(records)]
 
 
-def count(caplog: pytest.LogCaptureFixture, text: str) -> int:
-    """How many log lines contain `text`."""
-    return sum(text in r.getMessage() for r in caplog.records)
-
-
-async def baseline(w: World) -> None:
-    records = await w.poll()
-    assert kinds(records) == [(IT, "baseline"), (B, "baseline")]
-    assert charges(records) == []
-
-
 async def settle(w: World, *names: str) -> None:
     """Tick until the printers named (default both) run no job, such as a sync job."""
     printers = [w.at(name).printer for name in names or (IT, B)]
@@ -64,16 +59,12 @@ async def load_a_at_b(w: World) -> list[dict]:
 
 
 def bridge_for(w: World, cfg) -> Bridge:
-    """A new bridge on `cfg` with the simulator's clock, replacing `w.bridge`.
+    """A new bridge on `cfg`, replacing `w.bridge`.
 
     The caller closes the old bridge first; the world closes every bridge it started at
     the end.
     """
-    bridge = Bridge.from_config(cfg)
-    bridge.clock = lambda: w.sim.now
-    w.bridge = bridge
-    w.bridges.append(bridge)
-    return bridge
+    return w.start_bridge(cfg)
 
 
 @pytest.mark.parametrize("b_first", [False, True], ids=["a-first", "b-first"])
@@ -86,10 +77,10 @@ async def test_x1_spoolman_first_across_printers(world: World, b_first: bool):
 
     # S10 on it: A stays active with nothing assigned. S1 on b: A is staged over E.
     await w.move("A", b.location)
-    it.extrude(50)
+    it.extrude(50)  # 50 * 0.95 = 47.5: the counter reads 1047
     records = await w.poll()
     assert kinds(records) == [(IT, "active_unassigned"), (B, "swap_staged")]
-    assert charged(records, a) == 50
+    assert charged(records, a) == 47
     assert (it.state.active, it.state.assigned) == (a, None)
     assert (b.state.active, b.state.assigned) == (e, a)
 
@@ -107,14 +98,17 @@ async def test_x1_spoolman_first_across_printers(world: World, b_first: bool):
     records = await w.poll()
     assert kinds(records) == [
         (IT, "unload"),
-        (IT, "active_unassigned"),
+        (IT, "unloaded_unassigned"),
         (B, "unload"),
         (B, "swap_committed"),
     ]
     assert it.state.active is None and b.state.active == a
-    assert charged(printer_of(records, IT), a) == 10
-    assert charged(printer_of(records, B), e) == 30
-    assert charged(printer_of(records, B), a) == LOAD_MM
+    # 9.5 more, then the unload rams 23 * 0.95 = 21.85: 1078.85.
+    assert charged(printer_of(records, IT), a) == 31
+    # 30 * 0.95 = 28.5, then the unload's ram, 21.85: 2050.35.
+    assert charged(printer_of(records, B), e) == 50
+    # LOADS["8.1.0"], 78.85, on top of 2050.35: 2129.2.
+    assert charged(printer_of(records, B), a) == 79
     assert await w.spoolman.location(e) is None  # b evicted E.
     assert await w.spoolman.location(a) == b.location
 
@@ -124,7 +118,10 @@ async def test_x1_spoolman_first_across_printers(world: World, b_first: bool):
     records = await w.poll()
     assert charges(records) == []
     assert it.state.active is None
-    assert it.state.extruded - it.state.charged == LOAD_MM + 40
+    # The load, 78.85 on top of 1078.85: 1157.7. Its auto-retract left 55 mm retracted, so
+    # the 40 mm extruded first feed 55 back into the 40 mm gap: (15 + 40) * 0.95 = 52.25,
+    # 1209.95. Charged up to 1078.
+    assert it.state.extruded - it.state.charged == 131
 
 
 async def test_x2_filament_first_across_printers(world: World):
@@ -134,11 +131,13 @@ async def test_x2_filament_first_across_printers(world: World):
     a, c, e = w.spools["A"], w.spools["C"], w.spools["E"]
     await baseline(w)
 
-    # S2 on both: it unloads A; b unloads E and loads A, with no Spoolman change.
-    it.extrude(30)
+    # S2 on both: it unloads A; b unloads E and loads A from the menu, with no Spoolman
+    # change. A load from A's tag would move A to LB (X17).
+    it.extrude(30)  # 30 * 0.95 = 28.5
     await it.unload()
-    b.extrude(20)
-    await load_a_at_b(w)
+    b.extrude(20)  # 20 * 0.95 = 19
+    await b.unload()
+    await b.swap_cycle(source="preset", name=PLA[0])
     records = await w.poll()
     assert kinds(records) == [
         (IT, "unload"),
@@ -146,8 +145,10 @@ async def test_x2_filament_first_across_printers(world: World):
         (B, "unload"),
         (B, "swap_unconfirmed"),
     ]
-    assert charged(records, a) == 30
-    assert charged(records, e) == 20 + LOAD_MM  # b keeps charging its assigned spool.
+    assert charged(records, a) == 50  # The unload rams 21.85 more: 1050.35.
+    # b keeps charging its assigned spool: 19, the unload's ram 21.85 (2040.85), and
+    # LOADS["8.1.0"], 78.85: 2119.7.
+    assert charged(records, e) == 119
     unconfirmed = "filament was unloaded with no Spoolman change"
     assert f"{it.location}: {unconfirmed}" in (await w.flag("A") or "")
     assert f"{b.location}: {unconfirmed}" in (await w.flag("E") or "")
@@ -158,17 +159,20 @@ async def test_x2_filament_first_across_printers(world: World):
     await w.move("A", b.location)
     b.extrude(100)
     records = await w.poll()
-    assert kinds(records) == [(IT, "active_unassigned"), (B, "swap_confirmed")]
+    assert kinds(records) == [(IT, "swap_unassigned"), (B, "swap_confirmed")]
     assert b.state.active == a and b.state.swap is None
-    # The usage since b's unload, the load, moves from E to A.
-    assert charged(records, e) == -LOAD_MM
-    assert charged(records, a) == LOAD_MM + 100
+    # The usage since b's unload at 2040, the load, moves from E to A: 2119 - 2040 = 79.
+    # The 100 mm first feed the load's 55 mm retraction back into the 40 mm gap:
+    # (15 + 100) * 0.95 = 109.25, 2228.95. 2228 - 2040 = 188.
+    assert charged(records, e) == -79
+    assert charged(records, a) == 188
     assert await w.flag("E") is None
     # S3 on it: the swap stays open while LA is empty, and A carries that flag in b.
     assert it.state.active is None and it.state.swap is not None
     moved_out = f"{it.location}: filament was unloaded, then this spool was moved out"
     assert moved_out in (await w.flag("A") or "")
-    await settle(w)
+    await settle(w)  # b writes A over the menu load, and A takes what the write counts.
+    await w.poll()
 
     # it loads ASA and prints a little: held, until C is moved into LA.
     await it.swap_cycle(source="preset", name=ASA[0])
@@ -180,7 +184,9 @@ async def test_x2_filament_first_across_printers(world: World):
     records = await w.poll()
     assert kinds(records) == [(IT, "swap_confirmed")]
     assert it.state.active == c and it.state.swap is None
-    assert charged(records, c) == LOAD_MM + 60
+    # The load, 78.85 on top of 1050.35: 1129.2. The 60 mm first feed its 55 mm retraction
+    # back: (15 + 60) * 0.95 = 71.25, 1200.45. Held since the unload at 1050: 150.
+    assert charged(records, c) == 150
     assert await w.flag("A") is None
 
 
@@ -192,10 +198,10 @@ async def test_x3_spool_moved_but_never_loaded_elsewhere(world: World):
     await baseline(w)
 
     await w.move("A", b.location)
-    it.extrude(50)
+    it.extrude(50)  # 50 * 0.95 = 47.5
     records = await w.poll()
     assert kinds(records) == [(IT, "active_unassigned"), (B, "swap_staged")]
-    assert charged(records, a) == 50  # S10 on it: still charged.
+    assert charged(records, a) == 47  # S10 on it: still charged.
     assert (b.state.active, b.state.assigned) == (e, a)
 
     # S9 on b: a print starts with A staged. E is charged for it, and A is flagged.
@@ -212,10 +218,8 @@ async def test_x3_spool_moved_but_never_loaded_elsewhere(world: World):
     # S8 on b: moving A back cancels the staging there and resumes the assignment in it.
     await w.move("A", it.location)
     records = await w.poll()
-    assert kinds(records) == [(IT, "active_unassigned"), (B, "staging_cancelled")]
-    assert events(records, "active_unassigned")[0]["message"] == (
-        f"spool {a} is back in the location"
-    )
+    assert kinds(records) == [(IT, "active_reassigned"), (B, "staging_cancelled")]
+    assert event_fields(records, "active_reassigned") == [{"spool": a}]
     assert (it.state.active, it.state.assigned) == (a, a)
     assert (b.state.active, b.state.assigned) == (e, e)
     assert await w.flag("A") is None
@@ -231,25 +235,27 @@ async def test_x4_evicted_spool_moves_to_the_other_printer(world: World):
     # S1 on it: C staged, then unload and load. The user takes A to b before the poll.
     await w.move("C", it.location)
     assert kinds(await w.poll()) == [(IT, "swap_staged")]
-    it.extrude(20)
+    it.extrude(20)  # 20 * 0.95 = 19
     await it.unload()
     await it.swap_cycle(source="preset", name=ASA[0])
     await w.move("A", b.location)
     records = await w.poll()
     assert kinds(records) == [(IT, "unload"), (IT, "swap_committed"), (B, "swap_staged")]
-    assert charged(records, a) == 20 and charged(records, c) == LOAD_MM
+    # 19, then the unload rams 21.85: 1040.85. LOADS["8.1.0"], 78.85, on top: 1119.7.
+    assert charged(records, a) == 40 and charged(records, c) == 79
     # The eviction found A already out of LA, so it left it alone and cleared.
     assert await w.spoolman.location(a) == b.location
     assert it.state.evict == ()
     await settle(w)
 
     # S1 on b.
-    b.extrude(15)
+    b.extrude(15)  # 15 * 0.95 = 14.25
     await load_a_at_b(w)
     records = await w.poll()
     assert kinds(records) == [(B, "unload"), (B, "swap_committed")]
     assert b.state.active == a
-    assert charged(records, e) == 15 and charged(records, a) == LOAD_MM
+    # 14.25, then the unload rams 21.85: 2036.1. LOADS["8.1.0"], 78.85, on top: 2114.95.
+    assert charged(records, e) == 36 and charged(records, a) == 78
     assert await w.spoolman.location(a) == b.location
     assert await w.spoolman.location(e) is None
     assert await w.flag("A") is None
@@ -279,6 +285,7 @@ async def test_x4a_eviction_rereads_the_spool(world: World):
 
     faults = w.spoolman_faults
     faults.hook = race
+    faults.requests.clear()  # Only this poll's requests, for the order check below.
     records = await w.poll()
     assert kinds(records) == [(IT, "unload"), (IT, "swap_committed")]
     assert it.state.active == c and it.state.evict == (a,)
@@ -304,7 +311,7 @@ async def test_x5_claim_on_b_while_a_still_has_the_spool(
     it, b = w.at(IT), w.at(B)
     a, e = w.spools["A"], w.spools["E"]
     await baseline(w)
-    b.extrude(40)
+    b.extrude(40)  # 40 * 0.95 = 38
     await w.poll()
 
     # it is off, so it never sees A leave. In Spoolman A goes into LB, E out, A claimed.
@@ -312,29 +319,30 @@ async def test_x5_claim_on_b_while_a_still_has_the_spool(
     await w.move("E", w.shelf)
     await w.move("A", b.location)
     await w.claim("A")
-    b.extrude(50)
+    b.extrude(50)  # 50 * 0.95 = 47.5: the counter reads 2085
     records = await w.poll()
     assert kinds(records) == [(B, "claimed")]
     # S5 on b: what b charged E since its baseline moves to A, then b charges A.
-    assert charged(records, e) == -40
-    assert charged(records, a) == 40 + 50
+    assert charged(records, e) == -38
+    assert charged(records, a) == 38 + 47
     assert it.state.active == a and b.state.active == a  # Both, until it says otherwise.
     shared = f"spool {a} is active in {it.location} and {b.location} at once"
-    assert count(caplog, shared) == 1
+    assert logged_once(caplog, logging.WARNING, shared)
     assert "at once" in (await w.flag("A") or "")
     await w.poll()
-    assert count(caplog, shared) == 1  # Logged once while it lasts.
-    assert count(caplog, "printer it unreachable") == 1
+    assert logged_once(caplog, logging.WARNING, shared)  # Logged once while it lasts.
+    assert logged_once(caplog, logging.WARNING, "printer it unreachable")
 
     # A was taken out of it by hand while it was off. The boot counts that unload.
     it.printer.unload(0)
     it.printer.set_power("on")
     records = await w.poll()
-    assert kinds(records) == [(IT, "reboot"), (IT, "unload"), (IT, "active_unassigned")]
-    assert f"0 mm before the unload goes to spool {a}" in events(records, "unload")[0]["message"]
+    assert kinds(records) == [(IT, "reboot"), (IT, "unload"), (IT, "unloaded_unassigned")]
+    unload = events(records, "unload")[0]
+    assert (unload["mm"], unload["spool"]) == (0, a)
     assert it.state.active is None and b.state.active == a
     assert "at once" not in (await w.flag("A") or "")
-    assert logged(caplog, logging.INFO, "printer it reachable again")
+    assert logged(caplog, logging.WARNING, "printer it reachable again")
 
 
 async def test_x6_one_spool_active_in_two_tools(world: World, caplog: pytest.LogCaptureFixture):
@@ -366,19 +374,21 @@ async def test_x6_one_spool_active_in_two_tools(world: World, caplog: pytest.Log
     assert kinds(records) == [(B, "unload"), (B, "swap_committed")]
     assert it.state.active == a and b.state.active == a
     shared = f"spool {a} is active in {it.location} and {b.location} at once"
-    assert count(caplog, shared) == 1
+    assert logged_once(caplog, logging.WARNING, shared)
     flag = f"active in {it.location} and {b.location} at once. One of them missed an unload"
     assert flag in (await w.flag("A") or "")
     assert await w.spoolman.location(e) is None
     await settle(w)
 
-    # Both printers charge A.
+    # Both printers charge A. it rebooted with no gap: 10 * 0.95 = 9.5. b's unload rammed
+    # 21.85 (2021.85) and its load counted 78.85 (2100.7); the 20 mm first feed the load's
+    # 55 mm retraction back into the 40 mm gap: (15 + 20) * 0.95 = 33.25, 2133.95.
     it.extrude(10)
     b.extrude(20)
     records = await w.poll()
-    assert charged(printer_of(records, IT), a) == 10
-    assert charged(printer_of(records, B), a) == 20
-    assert count(caplog, shared) == 1
+    assert charged(printer_of(records, IT), a) == 9
+    assert charged(printer_of(records, B), a) == 33
+    assert logged_once(caplog, logging.WARNING, shared)
 
     # A claim on the spool staged in it ends A's time there: what it charged A since the
     # reboot moves to C.
@@ -386,7 +396,7 @@ async def test_x6_one_spool_active_in_two_tools(world: World, caplog: pytest.Log
     records = await w.poll()
     assert kinds(records) == [(IT, "claimed")]
     assert it.state.active == c and b.state.active == a
-    assert charged(records, a) == -10 and charged(records, c) == 10
+    assert charged(records, a) == -9 and charged(records, c) == 9
     assert await w.flag("A") is None
 
 
@@ -396,8 +406,8 @@ async def test_x7_two_claims_one_per_printer(world: World):
     it, b = w.at(IT), w.at(B)
     a, b_spool, c, e = (w.spools[n] for n in "ABCE")
     await baseline(w)
-    it.extrude(30)
-    b.extrude(40)
+    it.extrude(30)  # 30 * 0.95 = 28.5
+    b.extrude(40)  # 40 * 0.95 = 38
     await w.poll()
 
     await w.move("C", it.location)
@@ -407,8 +417,8 @@ async def test_x7_two_claims_one_per_printer(world: World):
     records = await w.poll()
     assert kinds(records) == [(IT, "claimed"), (B, "claimed")]
     assert (it.state.active, b.state.active) == (c, b_spool)
-    assert charged(printer_of(records, IT), a) == -30 and charged(records, c) == 30
-    assert charged(printer_of(records, B), e) == -40 and charged(records, b_spool) == 40
+    assert charged(printer_of(records, IT), a) == -28 and charged(records, c) == 28
+    assert charged(printer_of(records, B), e) == -38 and charged(records, b_spool) == 38
     assert await w.spoolman.location(a) is None and await w.spoolman.location(e) is None
     assert await w.spoolman.location(c) == it.location
     assert await w.spoolman.location(b_spool) == b.location
@@ -442,15 +452,15 @@ async def test_x8_one_printer_off(world: World, caplog: pytest.LogCaptureFixture
     it.printer.set_power("off")
     await w.move("B", it.location)
     await w.claim("B")
-    b.extrude(70)
+    b.extrude(70)  # 70 * 0.95 = 66.5
     records = await w.poll()
     assert kinds(records) == []
-    assert charged(records, e) == 70
+    assert charged(records, e) == 66
     assert await w.spoolman.location(a) is None  # The eviction pending in it ran.
     assert await w.spoolman.extra(w.spools["B"], CLAIM_FIELD) is True  # The claim waits.
     assert w.bridge.interval() == cfg.poll_idle
     await w.poll()
-    assert count(caplog, "printer it unreachable") == 1
+    assert logged_once(caplog, logging.WARNING, "printer it unreachable")
 
     # The interval follows b.
     b.printer.start_print(print_spec())
@@ -471,8 +481,141 @@ async def test_x8_one_printer_off(world: World, caplog: pytest.LogCaptureFixture
     records = await w.poll()
     assert kinds(records) == [(IT, "reboot"), (IT, "claimed"), (B, "reboot")]
     assert it.state.active == w.spools["B"]
-    assert logged(caplog, logging.INFO, "printer it reachable again")
-    assert count(caplog, "printer it unreachable") == 1
+    assert logged(caplog, logging.WARNING, "printer it reachable again")
+    assert logged_once(caplog, logging.WARNING, "printer it unreachable")
+
+
+async def failing_eviction(w: World, caplog: pytest.LogCaptureFixture) -> str:
+    """S1 on it, C for A, with Spoolman refusing to move A out; return the logged failure."""
+    it = w.at(IT)
+    a = w.spools["A"]
+    await baseline(w)
+    await w.move("C", it.location)
+    await w.poll()
+    it.extrude(20)
+    await it.unload()
+    await it.swap_cycle(source="preset", name=ASA[0])
+    faults = w.spoolman_faults
+    faults.answer("PATCH", f"/api/v1/spool/{a}", 503, "busy", times=None, containing=b'"location"')
+    records = await w.poll()
+    assert kinds(records) == [(IT, "unload"), (IT, "swap_committed")]
+    await settle(w)
+    for _ in range(2):
+        await w.poll()
+    assert it.state.evict == (a,)
+    assert await w.spoolman.location(a) == it.location
+    assert faults.requests.count(f"PATCH /api/v1/spool/{a} 503") == 3
+    cant = f"[{it.location}] can't move spool {a} out: "
+    assert logged_once(caplog, logging.WARNING, cant)
+    assert count(caplog, logging.DEBUG, f"still can't move spool {a} out: ") == 2
+    return cant
+
+
+async def test_x4_failing_eviction_ends_when_the_spool_is_moved(
+    world: World, caplog: pytest.LogCaptureFixture
+):
+    """An eviction Spoolman keeps refusing ends, said once, when the user moves the spool to B."""
+    caplog.set_level(logging.DEBUG, logger="spoolman_prusalink")
+    w = world
+    it, b = w.at(IT), w.at(B)
+    a = w.spools["A"]
+    cant = await failing_eviction(w, caplog)
+
+    # The user moves A into LB: it drops the eviction, and b stages A.
+    await w.move("A", b.location)
+    records = await w.poll()
+    assert kinds(records) == [(B, "swap_staged")]
+    assert it.state.evict == ()
+    await w.poll()
+    assert await w.spoolman.location(a) == b.location
+    assert logged_once(caplog, logging.INFO, f"spool {a} no longer needs moving out")
+    assert logged_once(caplog, logging.WARNING, cant)
+    assert w.spoolman_faults.requests.count(f"PATCH /api/v1/spool/{a} 503") == 3
+
+
+async def test_x8_failing_eviction_ends_while_the_printer_is_off(
+    world: World, caplog: pytest.LogCaptureFixture
+):
+    """A's eviction keeps failing, A goes off, the user moves the spool out: ended once."""
+    caplog.set_level(logging.DEBUG, logger="spoolman_prusalink")
+    w = world
+    it = w.at(IT)
+    a = w.spools["A"]
+    cant = await failing_eviction(w, caplog)
+
+    # it is off, so its state still has the eviction, but A has left LA.
+    it.printer.set_power("off")
+    await w.move("A", w.shelf)
+    for _ in range(2):
+        await w.poll()
+    assert it.state.evict == (a,)
+    out = f"[{it.location}] spool {a} is out of the location now"
+    assert logged_once(caplog, logging.INFO, out)
+    assert w.spoolman_faults.requests.count(f"PATCH /api/v1/spool/{a} 503") == 3
+
+    # it comes back and drops the eviction, with nothing more said about it.
+    it.printer.set_power("on")
+    for _ in range(2):
+        await w.poll()
+    assert it.state.evict == ()
+    assert await w.spoolman.location(a) == w.shelf
+    assert logged_once(caplog, logging.INFO, out)
+    assert not logged(caplog, logging.INFO, f"spool {a} no longer needs moving out")
+    assert logged_once(caplog, logging.WARNING, cant)
+
+
+async def test_x17_tag_takes_its_spool_from_another_printer(
+    world: World, caplog: pytest.LogCaptureFixture
+):
+    """Unload at A, load A's tag at B: the bridge moves A to LB, and B takes it as loaded."""
+    caplog.set_level(logging.INFO, logger="spoolman_prusalink")
+    w = world
+    it, b = w.at(IT), w.at(B)
+    a, e = w.spools["A"], w.spools["E"]
+    await baseline(w)
+
+    it.extrude(30)
+    await it.unload()
+    b.extrude(20)
+    await load_a_at_b(w)
+    await w.poll()
+    mark = w.mark()
+    await w.poll()
+    assert await w.spoolman.location(a) == b.location
+    assert logged_once(caplog, logging.INFO, f"moved spool {a} here from {it.location!r}")
+    assert [(e["spool"], e["replaced"]) for e in events(w.since(mark), "tag_claimed")] == [(a, e)]
+    assert b.state.active == a and b.state.swap is None
+    assert await w.spoolman.location(e) is None  # Evicted.
+    assert await w.flag("E") is None
+    # S3 on it: A left LA during its open swap, which stays open, and A carries that flag.
+    assert it.state.active is None and it.state.swap is not None
+    flag = await w.flag("A")
+    assert f"{it.location}: filament was unloaded, then this spool was moved out" in (flag or "")
+
+
+async def test_x18_tag_takes_its_spool_from_a_running_print_elsewhere(world: World):
+    """E's tag loaded at A while B prints on E: E moves to LA and is active in both.
+
+    B keeps charging E with nothing assigned, as with two tags that share one UUID.
+    """
+    w = world
+    it, b = w.at(IT), w.at(B)
+    e = w.spools["E"]
+    await baseline(w)
+    await b.start_print(PrintSpec([Segment(0, 4000)], duration_s=60, preheat_s=0.5))
+
+    it.extrude(30)
+    await it.unload()
+    await it.swap_cycle(source="tag", name=PLA[0], color=PLA[1], uuid=w.uuids["E"])
+    await w.poll()
+    assert await w.spoolman.location(e) == it.location
+    w.advance(2.0)  # B prints on.
+    records = await w.poll()
+    assert b.printer.job is not None
+    assert (it.state.active, b.state.active, b.state.assigned) == (e, e, None)
+    assert charged([r for r in records if r["printer"] == B], e) > 0
+    flag = await w.flag("E") or ""
+    assert f"active in {it.location} and {b.location} at once" in flag
 
 
 async def test_x9_spoolman_unreachable(world: World, caplog: pytest.LogCaptureFixture):
@@ -490,8 +633,8 @@ async def test_x9_spoolman_unreachable(world: World, caplog: pytest.LogCaptureFi
     it.extrude(10)
     b.printer.set_power("off")
     assert await w.poll() == []
-    assert count(caplog, "Spoolman unreachable") == 1
-    assert count(caplog, "printer b unreachable") == 1
+    assert logged_once(caplog, logging.WARNING, "Spoolman unreachable")
+    assert logged_once(caplog, logging.WARNING, "printer b unreachable")
     b.printer.set_power("on")
     b.extrude(20)
 
@@ -502,8 +645,9 @@ async def test_x9_spoolman_unreachable(world: World, caplog: pytest.LogCaptureFi
     records = await w.poll()
     assert kinds(records) == [(B, "reboot")]
     assert charges(records) == []
-    queued = [(r["printer"], r["spool_id"], r["use_length"]) for r in w.bridge.state.outbox]
-    assert queued == [(IT, a, 10), (B, e, 20)]
+    queued = [(r.printer, r.spool_id, r.use_length) for r in w.bridge.state.outbox]
+    # it's 10 * 0.95 = 9.5; b rebooted, then 20 * 0.95 = 19.
+    assert queued == [(IT, a, 9), (B, e, 19)]
 
     # Down again with charges queued: the tick stops at the failed flush, before any read.
     faults.cut()
@@ -520,8 +664,8 @@ async def test_x9_spoolman_unreachable(world: World, caplog: pytest.LogCaptureFi
         f"PUT /api/v1/spool/{a}/use 200",
         f"PUT /api/v1/spool/{e}/use 200",
     ]
-    assert w.bridge.state.outbox == []
-    assert logged(caplog, logging.INFO, "sent 2 queued charge(s)")
+    assert len(w.bridge.state.outbox) == 0
+    assert logged(caplog, logging.WARNING, "sent 2 queued charge(s)")
 
 
 async def test_x10_firmware_without_the_filament_endpoint(
@@ -541,9 +685,9 @@ async def test_x10_firmware_without_the_filament_endpoint(
     b.extrude(100)
     records = await w.poll()
     await w.poll()
-    assert charged(records, e) == 100 and charges(records, a) == []
-    unsupported = "printer it: printer firmware has no /api/v1/filament"
-    assert count(caplog, unsupported) == 1
+    assert charged(records, e) == 95 and charges(records, a) == []  # 100 * 0.95
+    unsupported = "printer it: firmware has no /api/v1/filament"
+    assert logged_once(caplog, logging.ERROR, unsupported)
     assert logged(caplog, logging.ERROR, "this firmware isn't supported")
     assert w.bridge.interval() == cfg.poll_idle
 
@@ -560,10 +704,12 @@ async def test_x10_firmware_without_the_filament_endpoint(
     it.printer.set_firmware("full")
     records = await w.poll()
     assert kinds(records) == [(IT, "baseline")]
-    assert logged(caplog, logging.INFO, "printer it now reports filament; resuming")
+    assert logged(caplog, logging.ERROR, "printer it now reports filament; resuming")
+    # 28.5, the 400 mm print's 380 and its end's ram, 21.85: 1430.35. The 5 mm first feed
+    # the end's 55 mm retraction back into the 40 mm gap: (15 + 5) * 0.95 = 19, 1449.35.
     it.extrude(5)
-    assert charged(await w.poll(), a) == 5
-    assert count(caplog, unsupported) == 1
+    assert charged(await w.poll(), a) == 19
+    assert logged_once(caplog, logging.ERROR, unsupported)
 
 
 async def test_x11_charge_rejected_with_404(world: World, caplog: pytest.LogCaptureFixture):
@@ -587,31 +733,31 @@ async def test_x11_charge_rejected_with_404(world: World, caplog: pytest.LogCapt
 
     faults = w.spoolman_faults
     faults.hook = delete
-    it.extrude(25)
+    it.extrude(25)  # 25 * 0.95 = 23.75
     records = await w.poll()
     faults.hook = None
     failed = [r for r in records if "failed" in r]
     assert [(r["printer"], r["spool_id"], r["failed"], r.get("held")) for r in failed] == [
         (IT, a, "404", True)
     ]
-    assert (it.state.active, it.state.deleted_spool, it.state.held_mm) == (None, a, 25)
+    assert (it.state.active, it.state.deleted_spool, it.state.held_mm) == (None, a, 23)
     assert (b.state.active, b.state.deleted_spool, b.state.held_mm) == (e, None, 0)
     assert logged(caplog, logging.WARNING, f"spool {a} was deleted in Spoolman")
 
     # it keeps holding. b's staging ends with A gone, and b charges E as before.
-    it.extrude(15)
+    it.extrude(15)  # 14.25 more: 1038
     records = await w.poll()
     assert kinds(records) == [(B, "staging_cancelled")]
     assert charges(records) == []
-    assert it.state.held_mm == 40
+    assert it.state.held_mm == 38
 
     # The next spool active in it takes what it held. b gets none of it.
     await w.move("C", it.location)
     records = await w.poll()
     assert kinds(records) == [(IT, "assignment_changed"), (IT, "held_charged")]
-    assert charged(records, c) == 40 and charges(records, e) == []
-    b.extrude(5)
-    assert charged(await w.poll(), e) == 5
+    assert charged(records, c) == 38 and charges(records, e) == []
+    b.extrude(5)  # 5 * 0.95 = 4.75
+    assert charged(await w.poll(), e) == 4
 
     # The same from printer b: E deleted just before b's charge is held for b's tool, found
     # by the record's printer, and it, first in the config, holds none of it.
@@ -621,7 +767,7 @@ async def test_x11_charge_rejected_with_404(world: World, caplog: pytest.LogCapt
             resp.raise_for_status()
 
     faults.hook = delete_e
-    b.extrude(10)
+    b.extrude(10)  # 9.5 more: 2014.25
     records = await w.poll()
     faults.hook = None
     failed = [r for r in records if "failed" in r]
@@ -652,7 +798,7 @@ async def test_x14_printer_renamed(world: World, caplog: pytest.LogCaptureFixtur
     records = await w.poll()
     assert kinds(records) == [(IT, "unload"), (IT, "swap_committed")]
     assert it.state.evict == (a,)
-    assert [(r["printer"], r["spool_id"]) for r in w.bridge.state.outbox] == [(IT, c)]
+    assert [(r.printer, r.spool_id) for r in w.bridge.state.outbox] == [(IT, c)]
     await settle(w)
     await w.bridge.aclose()
 
@@ -662,7 +808,7 @@ async def test_x14_printer_renamed(world: World, caplog: pytest.LogCaptureFixtur
     renamed = replace(w.cfg, printers=(replace(w.cfg.printers[0], name="it2"), w.cfg.printers[1]))
     warning = "the database has a printer 'it' that isn't configured; keeping its state"
     bridge_for(w, renamed)
-    assert count(caplog, warning) == 1
+    assert logged_once(caplog, logging.WARNING, warning)
     records = await w.poll()
     await w.poll()
     assert kinds(records) == [("it2", "baseline")]
@@ -671,7 +817,8 @@ async def test_x14_printer_renamed(world: World, caplog: pytest.LogCaptureFixtur
     assert [(r["printer"], r["spool_id"], r["failed"], r.get("held")) for r in failed] == [
         (IT, c, "404", None)
     ]
-    assert logged(caplog, logging.ERROR, f"Spoolman rejected a +{LOAD_MM} mm charge to spool {c}")
+    # 19, the unload's ram 21.85 (1040.85), then LOADS["8.1.0"], 78.85: 1119.7.
+    assert logged(caplog, logging.ERROR, f"Spoolman rejected a +79 mm charge to spool {c}")
     # The old name's eviction never runs, and its state stays in the database.
     assert await w.spoolman.location(a) == it.location
     saved = read_state(w.cfg.db_file).printers
@@ -680,7 +827,8 @@ async def test_x14_printer_renamed(world: World, caplog: pytest.LogCaptureFixtur
     await w.bridge.aclose()
 
     bridge_for(w, renamed)  # Warned at each start.
-    assert count(caplog, warning) == 2
+    assert len(messages(caplog, None, warning)) == 2  # At any level.
+    assert count(caplog, logging.WARNING, warning) == 2
 
 
 async def test_x16_runout_flag_clears_when_active_elsewhere(world: World):
@@ -703,7 +851,7 @@ async def test_x16_runout_flag_clears_when_active_elsewhere(world: World):
     await w.move("E", w.shelf)
     await w.move("A", b.location)
     records = await w.poll()
-    assert kinds(records) == [(IT, "active_unassigned"), (B, "swap_staged")]
+    assert kinds(records) == [(IT, "swap_unassigned"), (B, "swap_staged")]
     assert runout in (await w.flag("A") or "")
     await settle(w, B)
     await load_a_at_b(w)

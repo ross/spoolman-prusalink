@@ -3,7 +3,7 @@
 `account()` is pure: it takes the stored state for one tool, the latest printer reading,
 the spools Spoolman has in the tool's location, the current print job, and any claim,
 and returns the charges to make, events to report, and the new state. The caller queues
-the charges for Spoolman, or only logs them in dry run, and persists the new state.
+the charges for Spoolman and persists the new state.
 
 Counter model:
 
@@ -28,21 +28,28 @@ differ while a swap is in progress:
   start in between. A print starts at its first extrusion, not when its job appears, so
   preheat and bed leveling leave time to fix Spoolman, and a job cancelled before
   extruding changes nothing. The printer's reported filament can't close it: a runout
-  reload keeps the old name, color and UUID whatever was loaded.
+  reload keeps the old name, color and UUID whatever was loaded. The exception is a
+  fresh tag load with the spool's own UUID, which confirms it (D15).
 - A print start that closes an unconfirmed swap leaves the usage on the old spool as a
   *provisional* charge. Later usage on that spool adds to it until the next unload, which
-  keeps it where it is, or a claim.
+  keeps it where it is, or a claim or a correction, which moves it.
 - A Spoolman change with no unload, when the printer already reports the new spool's
   instance UUID, is a correction: the new spool becomes active immediately. Name and
-  color can't identify a spool, because two spools of one product look the same.
+  color can't identify a spool, because two spools of one product look the same. During
+  a provisional charge, a correction also moves the usage since load, as a claim does.
 - A *claim* is the user saying which spool is in the tool. Everything charged since the
   later of the tool's last unload and the printer's last reboot (`since_load`) moves to
   the claimed spool, which becomes active. Claiming the active spool confirms it.
-- Firmware without `unload_count` can't stage: an assignment change switches immediately,
-  after charging usage so far to the outgoing spool.
+- A *fresh tag load* is a load from a tag after an unload with no job showing, so not a
+  runout, with every poll since watched and no print started (`ToolState.fresh`). The
+  tag says which spool is in the tool (D10, D15). Its own spool's UUID confirms an
+  unconfirmed swap. Another spool's is moved into the location by the caller, then taken
+  as a claim (`ToolState.tagged`).
 
 While the tool reports no material, or no spool is active, uncharged usage is held (by
-not advancing `charged`) and goes to the active spool once both are present. A reboot
+not advancing `charged`) and goes to the active spool once both are present. The
+exception is a tool with no material while a user's print runs: that filament came from
+no spool, so it's reported lost and `charged` moves past it (C7). A reboot
 restarts the counter, so the usage held then (`extruded - charged` at the last poll) moves
 to `held_mm`. It's charged to the active spool as soon as there is one, or goes with the
 usage before the next unload: to the active spool, or reported lost if there's none.
@@ -58,57 +65,60 @@ deleted spool's filament can still be in the tool.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
-from enum import StrEnum
+from dataclasses import dataclass, field, fields, replace
 
-from .models import ToolReading
-
-
-class EventKind(StrEnum):
-    BASELINE = "baseline"
-    REBOOT = "reboot"
-    UNLOAD = "unload"
-    AMBIGUOUS = "ambiguous"
-    SWAP_STAGED = "swap_staged"
-    SWAP_COMMITTED = "swap_committed"
-    SWAP_UNCONFIRMED = "swap_unconfirmed"
-    SWAP_CONFIRMED = "swap_confirmed"
-    SWAP_ASSUMED = "swap_assumed"
-    STAGED_AT_PRINT = "staged_at_print"
-    STAGED_AT_REBOOT = "staged_at_reboot"
-    PROVISIONAL_KEPT = "provisional_kept"
-    CLAIMED = "claimed"
-    CLAIM_CONFIRMED = "claim_confirmed"
-    CORRECTION = "correction"
-    STAGING_CANCELLED = "staging_cancelled"
-    ACTIVE_UNASSIGNED = "active_unassigned"
-    ASSIGNMENT_CHANGED = "assignment_changed"
-    HOLD_EMPTY = "hold_empty"
-    HOLD_UNASSIGNED = "hold_unassigned"
-    HOLD_DELETED = "hold_deleted"
-    HELD_CHARGED = "held_charged"
-    LOST_UNASSIGNED = "lost_unassigned"
-    COUNTER_ANOMALY = "counter_anomaly"
-
-
-# Events that need the user's attention.
-WARNINGS = frozenset(
-    {
-        EventKind.AMBIGUOUS,
-        EventKind.SWAP_UNCONFIRMED,
-        EventKind.SWAP_ASSUMED,
-        EventKind.STAGED_AT_PRINT,
-        EventKind.STAGED_AT_REBOOT,
-        EventKind.LOST_UNASSIGNED,
-        EventKind.COUNTER_ANOMALY,
-    }
+from .events import (
+    ActiveAtPrint,
+    ActiveReassigned,
+    ActiveUnassigned,
+    Ambiguous,
+    AssignmentChanged,
+    Baseline,
+    ClaimConfirmed,
+    Claimed,
+    Correction,
+    CounterAnomaly,
+    Event,
+    EventKind,
+    HeldCharged,
+    HoldDeleted,
+    HoldEmpty,
+    HoldUnassigned,
+    LostEmpty,
+    LostUnassigned,
+    Moved,
+    ProvisionalKept,
+    Reboot,
+    StagedAtPrint,
+    StagedAtReboot,
+    StagingCancelled,
+    SwapAssumed,
+    SwapCommitted,
+    SwapConfirmed,
+    SwapStaged,
+    SwapUnassigned,
+    SwapUnconfirmed,
+    TagArchived,
+    TagAssigned,
+    TagClaimed,
+    TagConfirmed,
+    TagKept,
+    TagRefusal,
+    TagShared,
+    TagUnknown,
+    Unload,
+    UnloadedUnassigned,
 )
+from .models import ToolReading
+from .tags import TagOwner
 
-
-@dataclass(frozen=True)
-class Event:
-    kind: EventKind
-    message: str
+# How far a pending job's counter has to rise past where the job was first seen before the
+# print counts as started (Q4). A cancel in the preheat ends the print with the Nextruder's
+# auto-retract, whose ramming commands 23 mm while the job is still visible (F26). At a feed
+# ratio of 1 or less the counted part can't exceed that, about 21.85 mm on a Core One L, so
+# a rise of 23 mm or less can be a ramming, not the print's first extrusion. The usage is
+# charged as usual either way: only the start waits.
+FIRST_EXTRUSION_MM = 23
 
 
 @dataclass(frozen=True)
@@ -133,25 +143,13 @@ class SwapFlag:
 class Provisional:
     """Usage charged to a spool on the assumption that it was reloaded after an unload.
 
-    Recorded when a print start closes an unconfirmed swap. A claim resolves it, and so
-    does the next unload, which leaves the usage where it is.
+    Recorded when a print start closes an unconfirmed swap. A claim or a correction
+    resolves it, and so does the next unload, which leaves the usage where it is.
     """
 
     spool_id: int
     mm: int  # Charged to the spool since the unload, including later prints.
     job_id: int | None = None  # The print whose start closed the swap.
-
-
-@dataclass(frozen=True)
-class Notice:
-    spool_id: int
-    kind: EventKind
-    message: str
-
-
-# `ToolState.written` for state saved before the bridge recorded its writes. Those writes
-# used `J` to supply temperatures, which the firmware ignores, so they're rewritten once.
-UNKNOWN_WRITE = ""
 
 
 @dataclass(frozen=True)
@@ -162,7 +160,7 @@ class ToolState:
     active: int | None = None  # Spool physically in the tool, which gets charged.
     assigned: int | None = None  # Spoolman's assignment at the last poll.
     # Old spools still in the location after a swap, oldest first. More than one when an
-    # eviction hasn't happened yet (dry run, or Spoolman refused it) by the next swap.
+    # eviction hasn't happened yet (Spoolman refused it) by the next swap.
     evict: tuple[int, ...] = ()
     swap: SwapFlag | None = None
     job_id: int | None = None  # Last print job that started, to detect a print start.
@@ -171,17 +169,13 @@ class ToolState:
     # leveling changes nothing.
     pending_job: int | None = None
     pending_at: int = 0
-    # A one-off notice for the user about a spool, such as a print started while another
-    # spool is staged. Cleared at the next print start or unload.
-    notice: Notice | None = None
-    # The printer should be written with the active spool once idle: set when the
-    # active spool changes or the tool unloads (a menu load drops color and UUID).
-    needs_sync: bool = False
-    sync_attempts: int = 0
-    # The `M865` lines last written to the printer for this tool, so an edit in Spoolman
-    # can be told apart from a change on the printer. None when the bridge hasn't
-    # written this tool. UNKNOWN_WRITE for state saved before this was recorded.
-    written: str | None = None
+    # The tool reported no material at the last poll of the pending job. A load before
+    # the job's first extrusion, such as the print preview's, isn't a print start: the
+    # job's counter is taken again once the material appears.
+    pending_empty: bool = False
+    # A one-off notice for the user about the active spool (`notice.active`): a print
+    # started while another spool was staged. Cleared at the next print start or unload.
+    notice: StagedAtPrint | None = None
     # Usage held in raw extruded mm, charged to the next spool that becomes active in this
     # tool: after the active spool was deleted in Spoolman (`deleted_spool` is that
     # spool), or carried over a reboot (`deleted_spool` is None).
@@ -190,7 +184,8 @@ class ToolState:
     # A notice on the staged spool: a print started, or the printer rebooted, while it
     # was staged. Cleared when it stops being staged, at an unload, by a claim, or when
     # the active spool is deleted.
-    staged_notice: Notice | None = None
+    # It's on `staged_notice.staged`.
+    staged_notice: StagedAtPrint | StagedAtReboot | None = None
     # Usage charged to the active spool on the assumption that it was reloaded.
     provisional: Provisional | None = None
     # Millimeters charged to each spool since the later of this tool's last unload and
@@ -203,6 +198,20 @@ class ToolState:
     # A poll skipped as ambiguous applied a reboot: the next poll that isn't skipped
     # checks for a staged spool as if it saw the reboot itself.
     reboot_pending: bool = False
+    # The tool has counted during a user's print with no material in it, and the last
+    # poll found that print still running with the tool empty. Usage counted after it and
+    # first seen at a poll with no print is the print's tail, so it's reported lost too,
+    # not held for the next spool. A tool the print never counted on has no tail.
+    printed_empty: bool = False
+    # A tag load shown now is a fresh one (D10): the last unload had no job showing and
+    # wasn't a runout the bridge saw, every poll since was watched with no restart or
+    # reboot, no print has started since, and the tool has shown no other material.
+    fresh: bool = False
+    # The spool a fresh tag load showed, which wasn't the active one. The caller moves it
+    # into the location, and the first poll that finds it there takes it as a claim.
+    tagged: int | None = None
+    # A fresh tag load the bridge didn't act on, flagged until the next unload or claim.
+    refused: TagRefusal | None = None
 
     def to_json(self) -> dict:
         return {
@@ -222,10 +231,8 @@ class ToolState:
             "job_id": self.job_id,
             "pending_job": self.pending_job,
             "pending_at": self.pending_at,
+            "pending_empty": self.pending_empty,
             "notice": _notice_json(self.notice),
-            "needs_sync": self.needs_sync,
-            "sync_attempts": self.sync_attempts,
-            "written": self.written,
             "held_mm": self.held_mm,
             "deleted_spool": self.deleted_spool,
             "staged_notice": _notice_json(self.staged_notice),
@@ -239,71 +246,93 @@ class ToolState:
             "since_load": {str(k): v for k, v in sorted(self.since_load.items())},
             "extruded": self.extruded,
             "reboot_pending": self.reboot_pending,
+            "printed_empty": self.printed_empty,
+            "fresh": self.fresh,
+            "tagged": self.tagged,
+            "refused": None
+            if self.refused is None
+            else {"kind": self.refused.kind.value, **self.refused.fields()},
         }
 
     @classmethod
     def from_json(cls, data: dict) -> ToolState:
-        swap = data.get("swap")
-        provisional = data.get("provisional")
+        swap = data["swap"]
+        provisional = data["provisional"]
         return cls(
-            boot_id=data.get("boot_id"),
-            charged=int(data.get("charged", 0)),
-            unload_count=int(data.get("unload_count", 0)),
-            active=data.get("active"),
-            assigned=data.get("assigned"),
-            evict=_evict_from_json(data.get("evict")),
+            boot_id=data["boot_id"],
+            charged=int(data["charged"]),
+            unload_count=int(data["unload_count"]),
+            active=data["active"],
+            assigned=data["assigned"],
+            evict=_evict_from_json(data["evict"]),
             swap=None
             if swap is None
-            else SwapFlag(
-                int(swap["spool_id"]),
-                int(swap["mm"]),
-                swap.get("started_job"),
-            ),
-            job_id=data.get("job_id"),
-            pending_job=data.get("pending_job"),
-            pending_at=int(data.get("pending_at", 0)),
-            notice=_notice_from_json(data.get("notice")),
-            needs_sync=bool(data.get("needs_sync", False)),
-            sync_attempts=int(data.get("sync_attempts", 0)),
-            written=data.get("written", UNKNOWN_WRITE),
-            held_mm=int(data.get("held_mm", 0)),
-            deleted_spool=data.get("deleted_spool"),
-            staged_notice=_notice_from_json(data.get("staged_notice")),
+            else SwapFlag(int(swap["spool_id"]), int(swap["mm"]), swap["started_job"]),
+            job_id=data["job_id"],
+            pending_job=data["pending_job"],
+            pending_at=int(data["pending_at"]),
+            # A database saved before this field existed still loads.
+            pending_empty=bool(data.get("pending_empty", False)),
+            notice=_notice_from_json(data["notice"]),
+            held_mm=int(data["held_mm"]),
+            deleted_spool=data["deleted_spool"],
+            staged_notice=_notice_from_json(data["staged_notice"]),
             provisional=None
             if provisional is None
             else Provisional(
                 int(provisional["spool_id"]),
                 int(provisional["mm"]),
-                provisional.get("job_id"),
+                provisional["job_id"],
             ),
-            # State from before claims has no record: a claim then moves only usage
-            # charged since the upgrade.
-            since_load={int(k): int(v) for k, v in (data.get("since_load") or {}).items()},
-            # State from before this was recorded holds nothing over a reboot.
-            extruded=int(data.get("extruded", data.get("charged", 0))),
-            reboot_pending=bool(data.get("reboot_pending", False)),
+            since_load={int(k): int(v) for k, v in data["since_load"].items()},
+            extruded=int(data["extruded"]),
+            reboot_pending=bool(data["reboot_pending"]),
+            # A database saved before this field existed still loads.
+            printed_empty=bool(data.get("printed_empty", False)),
+            # A database saved before these fields existed still loads.
+            fresh=bool(data.get("fresh", False)),
+            tagged=data.get("tagged"),
+            refused=_refusal_from_json(data.get("refused")),
         )
 
 
-def _evict_from_json(data: list[int] | int | None) -> tuple[int, ...]:
-    # State from before several evictions were kept stores one spool or None.
-    if data is None:
-        return ()
-    if isinstance(data, int):
-        return (data,)
+def _evict_from_json(data: list[int]) -> tuple[int, ...]:
     return tuple(int(i) for i in data)
 
 
-def _notice_json(notice: Notice | None) -> dict | None:
-    if notice is None:
-        return None
-    return {"spool_id": notice.spool_id, "kind": notice.kind.value, "message": notice.message}
+# The events a refused tag can be, by kind.
+_REFUSALS: dict[str, type[TagRefusal]] = {
+    EventKind.TAG_SHARED: TagShared,
+    EventKind.TAG_ARCHIVED: TagArchived,
+}
 
 
-def _notice_from_json(data: dict | None) -> Notice | None:
+def _refusal_from_json(data: dict | None) -> TagRefusal | None:
     if data is None:
         return None
-    return Notice(int(data["spool_id"]), EventKind(data["kind"]), data["message"])
+    values = dict(data)
+    cls = _REFUSALS[values.pop("kind")]
+    # JSON has no tuples.
+    return cls(**{k: tuple(v) if isinstance(v, list) else v for k, v in values.items()})
+
+
+# The events a notice can be, by kind.
+_NOTICES: dict[str, type[StagedAtPrint | StagedAtReboot]] = {
+    EventKind.STAGED_AT_PRINT: StagedAtPrint,
+    EventKind.STAGED_AT_REBOOT: StagedAtReboot,
+}
+
+
+def _notice_json(notice: StagedAtPrint | StagedAtReboot | None) -> dict | None:
+    if notice is None:
+        return None
+    return {"kind": notice.kind.value, "staged": notice.staged, "active": notice.active}
+
+
+def _notice_from_json(data: dict | None) -> StagedAtPrint | StagedAtReboot | None:
+    if data is None:
+        return None
+    return _NOTICES[data["kind"]](int(data["staged"]), int(data["active"]))
 
 
 @dataclass
@@ -315,9 +344,134 @@ class Result:
     # and any reboot are recorded.
     skipped: bool = False
     claimed: bool = False  # True when the claim passed in was handled.
-    # The spool that was in the tool when it unloaded during a started print: a runout,
-    # a jam or tangle, or a planned color change, which all look the same.
+    # The spool that was in the tool when it unloaded during a print, started or seen
+    # pending at an earlier poll (`_Poll.in_print`): a runout, a jam or tangle, or a planned
+    # color change, which all look the same.
     runout: int | None = None
+    # True when the active spool changed or the tool unloaded, so what the printer
+    # shows for the tool may no longer be the active spool's. A menu load drops the
+    # color and the UUID.
+    resync: bool = False
+
+
+class _Draft:
+    """A copy of a `ToolState` that `account()` writes this poll's values to.
+
+    It has the fields of `ToolState` and no others, so a write to a misspelled field
+    raises instead of being dropped.
+    """
+
+    __slots__ = tuple(f.name for f in fields(ToolState))
+
+    def __init__(self, state: ToolState) -> None:
+        for name in self.__slots__:
+            setattr(self, name, getattr(state, name))
+
+    def freeze(self) -> ToolState:
+        return ToolState(**{name: getattr(self, name) for name in self.__slots__})
+
+
+# What holds for every state that `account()` and `hold_deleted()` return, given a legal
+# state. Each entry says a rule and tests whether a state keeps it.
+_INVARIANTS: tuple[tuple[str, Callable[[ToolState], bool]], ...] = (
+    (
+        "a tool the printer hasn't reported holds nothing",
+        lambda s: s.boot_id is not None or s == ToolState(),
+    ),
+    (
+        "no counter or tally is negative",
+        lambda s: (
+            min(
+                *s.since_load.values(),
+                s.charged,
+                s.unload_count,
+                s.pending_at,
+                s.held_mm,
+                s.extruded,
+                0 if s.swap is None else s.swap.mm,
+                0 if s.provisional is None else s.provisional.mm,
+            )
+            >= 0
+        ),
+    ),
+    (
+        "a spool awaits eviction once, and it's neither the active nor the assigned spool",
+        lambda s: (
+            len(set(s.evict)) == len(s.evict)
+            and s.active not in s.evict
+            and s.assigned not in s.evict
+        ),
+    ),
+    (
+        "with no spool active, a spool is assigned only while a deleted spool's usage is held",
+        lambda s: s.active is not None or s.assigned is None or s.deleted_spool is not None,
+    ),
+    (
+        "an unconfirmed swap is on the active spool, or no spool is active",
+        lambda s: s.swap is None or s.active in (None, s.swap.spool_id),
+    ),
+    (
+        "a swap that a print start would have closed stays open only while no spool is active",
+        lambda s: s.swap is None or s.swap.started_job is None or s.active is None,
+    ),
+    (
+        "a provisional charge is on the active spool",
+        lambda s: s.provisional is None or s.provisional.spool_id == s.active,
+    ),
+    (
+        "a swap and a provisional charge aren't open together",
+        lambda s: s.swap is None or s.provisional is None,
+    ),
+    (
+        "a deleted spool's usage is held only while no spool is active",
+        lambda s: s.deleted_spool is None or s.active is None,
+    ),
+    (
+        "no swap, provisional charge, or staged notice is open while a deleted spool's "
+        "usage is held",
+        lambda s: (
+            s.deleted_spool is None
+            or (s.swap is None and s.provisional is None and s.staged_notice is None)
+        ),
+    ),
+    (
+        "a staged notice is on the assigned spool, which isn't the active one",
+        lambda s: (
+            s.staged_notice is None
+            or (s.staged_notice.staged == s.assigned and s.assigned != s.active)
+        ),
+    ),
+    (
+        "a pending job isn't the job that last started",
+        lambda s: s.pending_job is None or s.pending_job != s.job_id,
+    ),
+    (
+        "a tool is empty at a pending job only while a job is pending",
+        lambda s: not s.pending_empty or s.pending_job is not None,
+    ),
+    (
+        "a tagged spool is neither the active spool nor awaiting eviction",
+        lambda s: s.tagged is None or (s.tagged != s.active and s.tagged not in s.evict),
+    ),
+    (
+        "a fresh tag load, a tagged spool, and a refused tag don't stand together",
+        lambda s: s.fresh + (s.tagged is not None) + (s.refused is not None) <= 1,
+    ),
+)
+
+
+def violations(state: ToolState) -> list[str]:
+    """Return the rules for a legal `ToolState` that `state` breaks, empty if none.
+
+    Nothing in the bridge calls this. It writes down which combinations of fields can
+    occur, and the tests check it on every state that goes into or comes out of
+    `account()` and `hold_deleted()`.
+
+    These rules are what a formal state machine, with a named mode per tool, would be
+    derived from. There isn't one because the conditions overlap (a provisional charge
+    with a staged spool, a deleted spool with a staged spool), so the modes multiply.
+    """
+    return [rule for rule, holds in _INVARIANTS if not holds(state)]
 
 
 def hold_deleted(state: ToolState, spool_id: int, mm: int = 0, queued: int = 0) -> ToolState:
@@ -325,8 +479,8 @@ def hold_deleted(state: ToolState, spool_id: int, mm: int = 0, queued: int = 0) 
 
     If it's the active spool, the tool is left with no active spool, and later usage is
     held for the next spool that becomes active. `mm` is a charge Spoolman rejected,
-    added to the held total. Returns the state unchanged if the spool is neither active
-    nor already held for.
+    added to the held total. The caller checks that the spool is the active or the
+    already deleted one.
 
     An unconfirmed swap on the deleted spool is dropped, and its usage since the unload
     is held too: that filament came from whatever was loaded, which the next spool
@@ -339,12 +493,11 @@ def hold_deleted(state: ToolState, spool_id: int, mm: int = 0, queued: int = 0) 
         if swap is not None and swap.spool_id == spool_id:
             held += max(swap.mm - queued, 0)
             swap = None
-        notice = state.notice if state.notice is None or state.notice.spool_id != spool_id else None
+        notice = state.notice if state.notice is None or state.notice.active != spool_id else None
         state = replace(
             state,
             active=None,
             assigned=None if state.assigned == spool_id else state.assigned,
-            evict=tuple(i for i in state.evict if i != spool_id),
             swap=swap,
             notice=notice,
             deleted_spool=spool_id,
@@ -353,8 +506,6 @@ def hold_deleted(state: ToolState, spool_id: int, mm: int = 0, queued: int = 0) 
             # the staged spool from here on.
             staged_notice=None,
         )
-    elif spool_id != state.deleted_spool:
-        return state
     if spool_id in state.since_load:
         # A claim takes the held usage instead: a rejected charge is both in the window
         # and in `held_mm`, and there's nothing left to refund.
@@ -364,7 +515,9 @@ def hold_deleted(state: ToolState, spool_id: int, mm: int = 0, queued: int = 0) 
     return replace(state, held_mm=held + max(mm, 0))
 
 
-def resolve_assignment(state: ToolState, location_ids: list[int]) -> int | None | list[int]:
+def resolve_assignment(
+    state: ToolState | _Draft, location_ids: list[int]
+) -> int | None | list[int]:
     """Return the assigned spool, None for an empty location, or the ids if ambiguous.
 
     Spools awaiting eviction are ignored. With two spools, one of which is active,
@@ -381,491 +534,701 @@ def resolve_assignment(state: ToolState, location_ids: list[int]) -> int | None 
 
 
 def account(
-    state: ToolState,
+    last: ToolState,
     boot_id: int,
     reading: ToolReading,
     location_ids: list[int],
     job_id: int | None = None,
     matches: Callable[[int], bool] = lambda _spool_id: False,
     claim: int | None = None,
+    *,
+    printing: bool = False,
+    watched: bool = True,
+    tag: TagOwner | None = None,
 ) -> Result:
     """Advance one tool's accounting by one poll.
 
-    `location_ids` are the spools Spoolman has in the tool's location. `job_id` is the
-    printer's current job, or None when no job is running; pass None for the bridge's own
-    sync jobs. `matches(spool_id)` tells whether the printer reports that spool's
-    instance UUID. `claim` is a spool in `location_ids` that the user says is in the tool;
-    `Result.claimed` tells whether it was handled. The caller must skip the poll (not
-    call this) when Spoolman is unreachable.
+    `last` is the tool's state after the previous poll. `location_ids` are the spools
+    Spoolman has in the tool's location. `job_id` is the printer's current job, or None
+    when no job is running; pass None for the bridge's own sync jobs.
+    `matches(spool_id)` tells whether the printer reports that spool's instance UUID.
+    `claim` is a spool in `location_ids` that the user says is in the tool;
+    `Result.claimed` tells whether it was handled. `printing` is True while a user's print
+    runs, and False at a question or a filament change, during a load, and for the
+    bridge's own sync job: usage counted while it's True on a tool with no material is
+    reported lost instead of held. `watched` is whether the caller accounted this tool at
+    the poll before, with no poll missed between and no restart since: a blind spell
+    ends the watch over an unload (D15). `tag` is whose the tag the tool shows is, or None
+    while that isn't known: a fresh tag load then waits for it. The caller must skip the
+    poll (not call this) when Spoolman is unreachable.
     """
-    out = Result(state=state)
-    # Usage per spool since the tool was last loaded. Every charge counts, so a refund
-    # that moves usage to another spool moves it here too.
-    window = dict(state.since_load)
+    return _Poll(
+        last, boot_id, reading, location_ids, job_id, matches, claim, printing, watched, tag
+    ).run()
 
-    def event(kind: EventKind, message: str) -> None:
-        out.events.append(Event(kind, message))
 
-    def charge(target: int, mm: int, reason: str) -> None:
-        if mm:
-            out.charges.append(Charge(target, mm, reason))
-            window[target] = window.get(target, 0) + mm
+class _Poll:
+    """One call of `account()`: its arguments, the two states, and the result so far.
 
-    assigned = resolve_assignment(state, location_ids)
-    ambiguous = isinstance(assigned, list)
+    Two states run through it. `last` never changes, so `last.x` is always the previous
+    poll's value. `current` starts as a copy of it, every step writes this poll's values
+    to it, and at the end it's the new state. A field that no step writes carries over.
 
-    # First sight of this tool: take the current counter as the baseline. Usage before
-    # the bridge started isn't attributable.
-    if state.boot_id is None and not ambiguous:
-        active = assigned
-        if claim is not None:
-            active, out.claimed = claim, True
-            event(EventKind.CLAIM_CONFIRMED, f"spool {claim} claimed; nothing to move")
-        out.state = ToolState(
-            boot_id=boot_id,
-            charged=reading.extruded,
-            unload_count=reading.unload_count or 0,
-            active=active,
-            assigned=assigned,
-            job_id=job_id,
-            needs_sync=out.claimed,
-            extruded=reading.extruded,
-        )
-        event(EventKind.BASELINE, f"baseline extruded={reading.extruded} spool={active}")
-        return out
+    `run()` calls the steps in order, and the order is real: an unload, then a fresh tag
+    load, then a claim or a change in Spoolman's assignment, then a tag's confirmation,
+    then a print start, then usage.
+    """
 
-    s = state
-    rebooted = s.boot_id is not None and boot_id != s.boot_id
-    if rebooted:
+    def __init__(
+        self,
+        last: ToolState,
+        boot_id: int,
+        reading: ToolReading,
+        location_ids: list[int],
+        job_id: int | None,
+        matches: Callable[[int], bool],
+        claim: int | None,
+        printing: bool,
+        watched: bool,
+        tag: TagOwner | None,
+    ) -> None:
+        self.last = last
+        self.current = _Draft(last)
+        self.out = Result(state=last)
+        self.boot_id = boot_id
+        self.reading = reading
+        self.location_ids = location_ids
+        self.job_id = job_id
+        self.matches = matches
+        self.claim = claim
+        self.printing = printing
+        self.tag = tag
+        self.rebooted = last.boot_id is not None and boot_id != last.boot_id
+        # The bridge saw every poll since the last one, and the printer didn't reboot.
+        self.watched = watched and not self.rebooted
+        self.unloaded = False  # Set by the unload step.
+        self.fresh_tag = False  # Set by the tag load step.
+
+    def run(self) -> Result:
+        assigned = resolve_assignment(self.last, self.location_ids)
+        if isinstance(assigned, list):
+            self.reboot()
+            self.unwatch()  # A skipped poll isn't watched.
+            self.skip(assigned)
+            return self.done()
+        if self.last.boot_id is None:
+            self.first_poll(assigned)
+            return self.done()
+        self.reboot()
+        if not self.watched:
+            self.unwatch()
+        self.current.assigned = assigned
+        self.current.evict = tuple(i for i in self.current.evict if i in self.location_ids)
+        self.check_counter()
+        self.unload()
+        self.tag_load()
+        tagged = self.current.tagged
+        if self.claim is not None:
+            self.take_claim(self.claim)
+        elif tagged is not None and tagged in self.location_ids:
+            self.take_tagged(tagged)
+        elif not self.unloaded:
+            self.assignment()
+        self.tag_confirm()
+        self.print_start()
+        self.charge_held()
+        self.usage()
+        self.notices()
+        self.finish()
+        return self.done()
+
+    def done(self) -> Result:
+        self.out.state = self.current.freeze()
+        return self.out
+
+    def event(self, ev: Event) -> None:
+        self.out.events.append(ev)
+
+    def charge(self, target: int, mm: int, reason: str, since_load: int | None = None) -> None:
+        """Charge `mm` to a spool, and add it to each tally kept on that spool.
+
+        Every charge goes through here, so no charge site updates a tally itself. A
+        refund counts too: it moves usage to another spool, which the usage since load
+        has to follow. `take()` and a confirmed swap close the open swap and the
+        provisional charge before they refund, so those two never see one.
+
+        `since_load` is the part of `mm` that the usage since load counts, all of it if
+        None. Usage from before a reboot moves without it.
+        """
+        if not mm:
+            return
+        current = self.current
+        self.out.charges.append(Charge(target, mm, reason))
+        counted = mm if since_load is None else since_load
+        if counted:
+            window = current.since_load
+            current.since_load = {**window, target: window.get(target, 0) + counted}
+        swap, provisional = current.swap, current.provisional
+        if swap is not None and swap.spool_id == target:
+            current.swap = replace(swap, mm=swap.mm + mm)
+        if provisional is not None and provisional.spool_id == target:
+            current.provisional = replace(provisional, mm=provisional.mm + mm)
+
+    def retire(self, old: int | None) -> None:
+        """Mark the outgoing spool for eviction if it's still in the location."""
+        current = self.current
+        if (
+            old is not None
+            and old in self.location_ids
+            and old != current.assigned
+            and old not in current.evict
+        ):
+            current.evict = (*current.evict, old)
+
+    def take(self, target: int, how: str) -> tuple[Moved, str]:
+        """Move the usage since load to `target` and make it active, as a claim does.
+
+        That settles which spool went in, so an open swap or a provisional charge is
+        closed. Returns what moved from which spool, and whether the usage moved is since
+        the last unload or reboot, for the event.
+        """
+        current = self.current
+        current.swap = None
+        current.provisional = None
+        # Charge before refunding: Spoolman clamps used_weight at 0, so a refund applied
+        # first could be truncated if the charge then fails.
+        moved = {i: mm for i, mm in sorted(current.since_load.items()) if i != target and mm > 0}
+        self.charge(target, sum(moved.values()), f"{how} usage since load")
+        for i, mm in moved.items():
+            self.charge(i, -mm, f"moved to {how} spool")
+        evict = tuple(i for i in current.evict if i != target)
+        old = current.active
+        if old is not None and old in self.location_ids and old not in evict:
+            evict = (*evict, old)
+        current.evict = evict
+        current.active = target
+        resolved = resolve_assignment(current, self.location_ids)
+        current.assigned = target if isinstance(resolved, list) else resolved
+        since = "reboot" if self.rebooted or not current.unload_count else "unload"
+        return tuple(moved.items()), since
+
+    def first_poll(self, assigned: int | None) -> None:
+        """First sight of this tool: take the current counter as the baseline.
+
+        Usage before the bridge started isn't attributable.
+        """
+        current, reading = self.current, self.reading
+        current.boot_id = self.boot_id
+        current.charged = current.extruded = reading.extruded
+        current.unload_count = reading.unload_count
+        current.active = current.assigned = assigned
+        current.job_id = self.job_id
+        current.printed_empty = self.printed_empty()
+        if self.claim is not None:
+            current.active, self.out.claimed = self.claim, True
+            self.event(ClaimConfirmed(self.claim, first_poll=True))
+        self.out.resync = self.out.claimed
+        self.event(Baseline(reading.extruded, current.active))
+
+    def reboot(self) -> None:
+        """A new boot restarts the counters."""
+        if not self.rebooted:
+            return
+        last, current = self.last, self.current
         # Usage held by not advancing `charged` would be lost with the counter.
-        kept = max(s.extruded - s.charged, 0)
-        event(
-            EventKind.REBOOT,
-            f"boot_id {s.boot_id} -> {boot_id}; counters restart at 0 "
-            "(usage since the last poll before the reboot is lost)"
-            + (f"; {kept} mm held before the restart is kept" if kept else ""),
-        )
+        kept = max(last.extruded - last.charged, 0)
+        self.event(Reboot(last.boot_id, self.boot_id, kept))
         # Keep job_id: the firmware stores job IDs in EEPROM and never reuses them, so a
         # print resumed after a power loss keeps its ID and isn't a new print start.
-        s = replace(
-            s, boot_id=boot_id, charged=0, unload_count=0, pending_at=0, held_mm=s.held_mm + kept
-        )
+        current.boot_id = self.boot_id
+        current.charged = 0
+        current.unload_count = 0
+        current.pending_at = 0
+        current.held_mm += kept
         # An unload just before a reboot can be missed, so a claim moves only usage
         # since the reboot.
-        window.clear()
+        current.since_load = {}
 
-    if ambiguous:
-        ids = ", ".join(str(i) for i in assigned)
-        event(
-            EventKind.AMBIGUOUS,
-            f"location holds spools {ids}; skipping until it's clear which one is loaded",
-        )
-        out.skipped = True
-        if s.boot_id is not None:
+    def unwatch(self) -> None:
+        """The bridge didn't watch every poll since the last unload, or the printer
+        rebooted: a tag load after it isn't fresh, so it can't confirm a swap or assign a
+        spool (D10, D15)."""
+        self.current.fresh = False
+
+    def skip(self, ids: list[int]) -> None:
+        """The location is ambiguous: charge nothing, and record only the counter."""
+        self.event(Ambiguous(tuple(ids)))
+        self.out.skipped = True
+        if self.last.boot_id is not None:
             # Nothing is charged, so the usage is held: keep track of it over a reboot,
             # including one while the location stays ambiguous.
-            out.state = replace(
-                s,
-                extruded=reading.extruded,
-                since_load=window,
-                reboot_pending=s.reboot_pending or rebooted,
-            )
-        return out
-    evict = tuple(i for i in s.evict if i in location_ids)
-    s = replace(s, evict=evict)
+            self.current.extruded = self.reading.extruded
+            self.current.reboot_pending = self.last.reboot_pending or self.rebooted
+            self.current.printed_empty = self.printed_empty()
 
-    if reading.extruded < s.charged:
-        # Shouldn't happen within one boot. Resync rather than charge a negative amount.
-        event(
-            EventKind.COUNTER_ANOMALY,
-            f"extruded {reading.extruded} < charged {s.charged} within one boot; resyncing",
-        )
-        s = replace(s, charged=reading.extruded)
+    def check_counter(self) -> None:
+        current, extruded = self.current, self.reading.extruded
+        if extruded < current.charged:
+            # Shouldn't happen within one boot. Resync rather than charge a negative amount.
+            self.event(CounterAnomaly(extruded, current.charged))
+            current.charged = extruded
 
-    legacy = reading.unload_count is None
-    active = s.active
-    swap = s.swap
-    notice = s.notice
-    staged_notice = s.staged_notice
-    provisional = s.provisional
-    unloaded = False
-    deleted = s.deleted_spool
-    held = s.held_mm
-
-    def retire(old: int | None) -> tuple[int, ...]:
-        """Mark the outgoing spool for eviction if it's still in the location."""
-        if old is None or old not in location_ids or old == assigned or old in evict:
-            return evict
-        return (*evict, old)
-
-    def charge_held(target: int) -> None:
-        """Charge usage held over a reboot, with no deleted spool, to the active spool."""
-        nonlocal held, swap, provisional
-        charge(target, held, "held before the printer restarted")
-        event(
-            EventKind.HELD_CHARGED,
-            f"spool {target} is active; charged it {held} mm held before the printer restarted",
-        )
-        # It's usage from before this poll, like usage held by not advancing `charged`.
-        if swap is not None and swap.spool_id == target:
-            swap = replace(swap, mm=swap.mm + held)
-        if provisional is not None and provisional.spool_id == target:
-            provisional = replace(provisional, mm=provisional.mm + held)
-        held = 0
-
-    # 1. Unload since the last poll: usage before it goes to the active spool.
-    if not legacy and reading.unload_count != s.unload_count:
+    def unload(self) -> None:
+        """1. An unload since the last poll: usage before it goes to the active spool."""
+        current, reading = self.current, self.reading
+        if reading.unload_count == current.unload_count:
+            return
         at = reading.extruded_at_unload or 0
-        if reading.unload_count < s.unload_count or at < s.charged or at > reading.extruded:
-            event(
-                EventKind.COUNTER_ANOMALY,
-                f"unload_count {s.unload_count} -> {reading.unload_count}, "
-                f"extruded_at_unload={at}, charged={s.charged}, extruded={reading.extruded}",
-            )
-            at = min(max(at, s.charged), reading.extruded)
-        before = at - s.charged
-        n = reading.unload_count - s.unload_count
-        unloads = f"{n if n > 0 else 'some'} unload(s)"
-        if active is not None:
-            event(
-                EventKind.UNLOAD, f"{unloads}; {before} mm before the unload goes to spool {active}"
-            )
-        elif deleted is not None:
-            event(
-                EventKind.UNLOAD,
-                f"{unloads}; {before} mm before the unload is held because spool "
-                f"{deleted} was deleted",
-            )
-        else:
-            # The LOST_UNASSIGNED warning below reports the usage, so don't repeat it here.
-            event(EventKind.UNLOAD, f"{unloads} with no spool active")
-        # Usage held over a reboot is usage before the unload too.
-        carried = held if deleted is None else 0
-        if active is not None and carried:
-            charge_held(active)
-        if before > 0 or carried:
-            if active is not None:
-                charge(active, before, "before unload")
-                if provisional is not None and provisional.spool_id == active:
-                    provisional = replace(provisional, mm=provisional.mm + before)
-            elif deleted is not None:
-                held += before
-            else:
-                event(
-                    EventKind.LOST_UNASSIGNED, f"{before + carried} mm before unload had no spool"
+        if (
+            reading.unload_count < current.unload_count
+            or at < current.charged
+            or at > reading.extruded
+        ):
+            self.event(
+                CounterAnomaly(
+                    reading.extruded,
+                    current.charged,
+                    unloads_from=current.unload_count,
+                    unloads_to=reading.unload_count,
+                    at_unload=at,
                 )
-                held = 0
-        if provisional is not None:
-            event(
-                EventKind.PROVISIONAL_KEPT,
-                f"unload keeps the {provisional.mm} mm charged provisionally to spool "
-                f"{provisional.spool_id}",
             )
-            provisional = None
-        s = replace(s, charged=at, unload_count=reading.unload_count)
-        window.clear()
-        swap = None  # A new unload supersedes any open swap.
-        notice = None
-        staged_notice = None
-        unloaded = True
-        if job_id is not None and job_id == s.job_id and active is not None:
-            out.runout = active
+            at = min(max(at, current.charged), reading.extruded)
+        before = at - current.charged
+        self.event(
+            Unload(
+                reading.unload_count - current.unload_count,
+                before,
+                current.active,
+                current.deleted_spool,
+            )
+        )
+        # Usage held over a reboot is usage before the unload too.
+        carried = current.held_mm if current.deleted_spool is None else 0
+        if current.active is not None and carried:
+            self.charge_reboot_hold(current.active)
+        if before > 0 or carried:
+            if current.active is not None:
+                self.charge(current.active, before, "before unload")
+            elif current.deleted_spool is not None:
+                current.held_mm += before
+            else:
+                self.event(LostUnassigned(before + carried))
+                current.held_mm = 0
+        if current.provisional is not None:
+            self.event(ProvisionalKept(current.provisional.mm, current.provisional.spool_id))
+            current.provisional = None
+        current.charged = at
+        current.unload_count = reading.unload_count
+        current.since_load = {}
+        current.swap = None  # A new unload supersedes any open swap.
+        current.notice = None
+        current.staged_notice = None
+        # And any tag shown before it.
+        current.tagged = current.refused = None
+        self.unloaded = True
+        runout = self.in_print()
+        if runout:
+            self.out.runout = current.active
+        # The next tag load is fresh only after an unload watched with no job showing,
+        # which is never a runout: M600's reload keeps the old spool's tag (F8, F9).
+        current.fresh = self.watched and not runout and self.job_id is None
 
-        if assigned is None and active is not None:
+        if current.assigned is None and current.active is not None:
             # S10: not a swap. Usage is held until a spool is assigned.
-            event(
-                EventKind.ACTIVE_UNASSIGNED,
-                f"spool {active} unloaded with no spool in "
-                "the location; holding usage until one is assigned",
-            )
-            evict = retire(active)
-            active = None
-        elif assigned != active:
-            done = f"spool {active} -> {assigned}" if active is not None else f"spool {assigned}"
-            event(EventKind.SWAP_COMMITTED, f"swap done: {done}")
-            evict = retire(active)
-            active = assigned
-        elif active is not None:
-            swap = SwapFlag(active)
-            event(
-                EventKind.SWAP_UNCONFIRMED,
-                f"filament unloaded but Spoolman still assigns spool {active}; if a "
-                "different spool went in, move it into this tool's location before the "
-                "next print starts",
-            )
+            self.event(UnloadedUnassigned(current.active))
+            self.retire(current.active)
+            current.active = None
+        elif current.assigned != current.active:
+            self.event(SwapCommitted(current.active, current.assigned))
+            self.retire(current.active)
+            current.active = current.assigned
+        elif current.active is not None:
+            current.swap = SwapFlag(current.active)
+            self.event(SwapUnconfirmed(current.active))
 
-    # 2. A claim: the user says which spool is in the tool. It replaces the assignment
-    # handling below, which would only stage the claimed spool.
-    if claim is not None:
-        out.claimed = True
-        if claim == active:
-            closed = (
-                f"; the {provisional.mm} mm provisional charge stays"
-                if provisional is not None
-                else ""
-            )
-            event(
-                EventKind.CLAIM_CONFIRMED,
-                f"spool {claim} claimed: confirmed as loaded, nothing moves{closed}",
-            )
+    def tag_load(self) -> None:
+        """1a. A fresh tag load says which spool is in the tool (D10).
+
+        It's acted on once, at the first poll that shows it with no job and knows whose
+        the tag is. A load that isn't from a tag, or a tag with no instance UUID, ends the
+        chance. The active spool's own tag is left to `tag_confirm()`, which needs the
+        same freshness (`fresh_tag`) but not the lookup of whose the tag is.
+        """
+        current, material, tag = self.current, self.reading.material, self.tag
+        if not current.fresh or material is None:
+            return
+        if not material.from_tag or not material.instance_uuid:
+            current.fresh = False
+            return
+        if self.job_id is not None:
+            return  # Wait with the job showing: a print starting ends the chance.
+        self.fresh_tag = True
+        if tag is None:
+            return  # Wait for whose the tag is.
+        current.fresh = False
+        owners = (*tag.spools, *tag.archived)
+        if len(owners) > 1:
+            self.refuse(TagShared(tag.uuid, owners))
+        elif tag.archived:
+            self.refuse(TagArchived(tag.uuid, tag.archived[0]))
+        elif not tag.spools:
+            # With the active spool certain, the caller adopts the UUID or flags a
+            # conflict (Q10), as for a tag that isn't fresh.
+            if not self.certain():
+                self.event(TagUnknown(tag.uuid))
+        elif tag.spools[0] == current.active and tag.spools[0] in self.location_ids:
+            # The active spool's own tag, with the spool still in the location: it stays,
+            # and a spool staged since the unload gives way (S16). The swap is then the
+            # tag's to confirm.
+            spool = tag.spools[0]
+            if current.assigned != spool:
+                staged = current.assigned
+                assert staged is not None  # Two spools are in the location.
+                self.event(TagKept(spool, staged))
+                current.assigned = spool
+                current.evict = (*current.evict, staged)
         else:
-            # Charge before refunding: Spoolman clamps used_weight at 0, so a refund
-            # applied first could be truncated if the charge then fails.
-            moved = {i: mm for i, mm in sorted(window.items()) if i != claim and mm > 0}
-            total = sum(moved.values())
-            charge(claim, total, "claimed usage since load")
-            for i, mm in moved.items():
-                charge(i, -mm, "moved to claimed spool")
-            since = "reboot" if rebooted or not s.unload_count else "unload"
-            sources = ", ".join(f"{mm} mm from spool {i}" for i, mm in moved.items())
-            event(
-                EventKind.CLAIMED,
-                f"spool {claim} claimed in place of spool {active}: moved "
-                f"{sources or 'nothing'} (usage since the last {since})",
-            )
-            evict = tuple(i for i in evict if i != claim)
-            if active is not None and active in location_ids and active not in evict:
-                evict = (*evict, active)
-            active = claim
-            resolved = resolve_assignment(replace(s, active=claim, evict=evict), location_ids)
-            assigned = claim if isinstance(resolved, list) else resolved
-        swap = None
-        provisional = None
-        staged_notice = None
+            # Wherever the spool is, even active in a print on another printer: the tag
+            # is definitive, and the spool goes to the tool whose reader saw it (X18).
+            # The active spool's own tag, after Spoolman moved the spool out since the
+            # unload, moves it back in (S15).
+            spool = tag.spools[0]
+            self.event(TagAssigned(spool, current.active))
+            current.tagged = spool
+            current.evict = tuple(i for i in current.evict if i != spool)
 
-    # 3. Spoolman assigns a different spool than the active one, with no unload.
-    elif unloaded:
-        pass
-    elif assigned != active:
-        if swap is not None and assigned is None:
+    def certain(self) -> bool:
+        """Whether the active spool is certainly the one in the tool, as `tags.decide()`
+        takes it."""
+        current = self.current
+        return (
+            current.active is not None
+            and current.assigned == current.active
+            and current.swap is None
+            and current.provisional is None
+        )
+
+    def refuse(self, refusal: TagRefusal) -> None:
+        """Keep a fresh tag load the bridge won't act on, to flag until the next unload."""
+        self.event(refusal)
+        self.current.refused = refusal
+
+    def take_claim(self, claim: int) -> None:
+        """2. A claim: the user says which spool is in the tool.
+
+        It replaces the assignment step, which would only stage the claimed spool.
+        """
+        current = self.current
+        self.out.claimed = True
+        if claim == current.active:
+            provisional = current.provisional
+            self.event(ClaimConfirmed(claim, None if provisional is None else provisional.mm))
+        else:
+            replaced, deleted = current.active, current.deleted_spool
+            moved, since = self.take(claim, "claimed")
+            self.event(
+                Claimed(claim, replaced, None if replaced is not None else deleted, moved, since)
+            )
+        current.swap = None
+        current.provisional = None
+        current.staged_notice = None
+        # The user's word settles which spool is in the tool, over a tag's.
+        current.tagged = current.refused = None
+
+    def take_tagged(self, spool: int) -> None:
+        """2a. The spool a fresh tag load showed is in the location now: it's a claim.
+
+        The tag says which spool went in at the last unload, as a claim does (D10), so the
+        usage since load moves to it, and an open swap or a staged spool's place closes.
+        """
+        current = self.current
+        replaced, deleted = current.active, current.deleted_spool
+        moved, since = self.take(spool, "tagged")
+        self.event(
+            TagClaimed(spool, replaced, None if replaced is not None else deleted, moved, since)
+        )
+        current.tagged = None
+        current.staged_notice = None
+
+    def tag_confirm(self) -> None:
+        """3a. A fresh tag load with the spool's own UUID confirms its unconfirmed swap (D15).
+
+        The swap is on the spool that's active and assigned. The load is fresh by the
+        same test as `tag_load()`: the unload that opened the swap had no job showing, so
+        it wasn't a runout, whose reload keeps the old spool's UUID, and the bridge
+        watched every poll since.
+        """
+        current, swap = self.current, self.current.swap
+        if swap is None or not self.fresh_tag:
+            return
+        if current.active != swap.spool_id or current.assigned != swap.spool_id:
+            return
+        if not self.matches(swap.spool_id):
+            return
+        self.event(TagConfirmed(swap.spool_id, swap.mm))
+        current.swap = None
+
+    def assignment(self) -> None:
+        """3. Spoolman's assignment changed, with no unload."""
+        current, last = self.current, self.last
+        if current.assigned != current.active:
+            self.reassigned()
+        elif current.active is None:
+            pass
+        elif last.assigned is None:
+            self.event(ActiveReassigned(current.active))
+        elif last.assigned != current.active:
+            self.event(StagingCancelled(last.assigned, current.active))
+
+    def reassigned(self) -> None:
+        """Spoolman assigns a spool other than the active one. The first case that fits
+        decides."""
+        current, last = self.current, self.last
+        swap = current.swap
+        if swap is not None and current.assigned is None:
             # The old spool left first, before the new one arrived. Keep the swap open and
             # hold usage until a spool is assigned: a new spool confirms the swap below.
-            event(
-                EventKind.ACTIVE_UNASSIGNED,
-                f"spool {active} is no longer in the "
-                "location; holding usage until a spool is assigned, which also takes "
-                f"the {swap.mm} mm since the unload",
-            )
-            active = None
-        elif swap is not None and assigned == swap.spool_id:
-            # The old spool is back: as if it had never left, the swap stays open, or closes
-            # as of a print start while it was out.
-            event(EventKind.ACTIVE_UNASSIGNED, f"spool {assigned} is back in the location")
-            active = assigned
+            self.event(SwapUnassigned(current.active, swap.mm))
+            current.active = None
+            return
+        if swap is not None and current.assigned == swap.spool_id:
+            # The old spool is back: as if it had never left, the swap stays open, or
+            # closes as of a print start while it was out.
+            self.event(ActiveReassigned(current.assigned))
+            current.active = current.assigned
             if swap.started_job is not None:
-                event(
-                    EventKind.SWAP_ASSUMED,
-                    f"print {swap.started_job} started with no Spoolman change since the "
-                    f"unload; assuming spool {swap.spool_id} was reloaded and charging it "
-                    "provisionally",
-                )
-                provisional = Provisional(swap.spool_id, swap.mm, swap.started_job)
-                swap = None
-        elif swap is not None:
+                self.event(SwapAssumed(swap.spool_id, swap.started_job, returned=True))
+                current.provisional = Provisional(swap.spool_id, swap.mm, swap.started_job)
+                current.swap = None
+            return
+        if swap is not None:
             moved = swap.mm
+            current.swap = None
             if moved > 0:
+                # The usage since load counts only the part since a reboot, which a claim
+                # would move; the rest moves outside it (#164).
+                counted = min(moved, current.since_load.get(swap.spool_id, 0))
                 # Charge before refunding: Spoolman clamps used_weight at 0, so a refund
                 # applied first could be truncated if the charge then fails.
-                charge(assigned, moved, "usage since unconfirmed swap")
-                charge(swap.spool_id, -moved, "moved to confirmed swap spool")
-            event(
-                EventKind.SWAP_CONFIRMED,
-                f"swap confirmed: {moved} mm moved from spool {swap.spool_id} to {assigned}",
-            )
-            swap = None
-            evict = retire(active)
-            active = assigned
-        elif deleted is not None and active is None and assigned == s.assigned:
+                self.charge(current.assigned, moved, "usage since unconfirmed swap", counted)
+                self.charge(swap.spool_id, -moved, "moved to confirmed swap spool", -counted)
+            self.event(SwapConfirmed(moved, swap.spool_id, current.assigned))
+            self.retire(current.active)
+            current.active = current.assigned
+            return
+        if (
+            current.deleted_spool is not None
+            and current.active is None
+            and current.assigned == last.assigned
+        ):
             # Already in the location when the active spool was deleted: it may not be
             # loaded yet, so keep holding unless the printer reports its UUID.
-            if matches(assigned):
-                event(
-                    EventKind.CORRECTION,
-                    f"printer already has spool {assigned}'s filament; making it active",
-                )
-                active = assigned
-        elif legacy or active is None:
-            # No unload signal to wait for, or nothing was active: switch now, charging
-            # usage so far to the outgoing spool.
-            delta = reading.extruded - s.charged
-            if legacy and active is not None and delta > 0 and reading.material is not None:
-                charge(active, delta, "extruded")
-                s = replace(s, charged=reading.extruded)
-            if legacy:
-                window.clear()  # The switch is the best guess at when the spool went in.
-            event(
-                EventKind.ASSIGNMENT_CHANGED,
-                f"spool {active} -> {assigned}"
-                if active is not None
-                else f"spool {assigned} is active",
-            )
-            evict = retire(active)
-            active = assigned
-        elif assigned is None:
+            if self.matches(current.assigned):
+                self.event(Correction(current.assigned, None))
+                current.active = current.assigned
+            return
+        if current.active is None:
+            # Nothing was active: switch now.
+            self.event(AssignmentChanged(current.assigned))
+            current.active = current.assigned
+            return
+        if current.assigned is None:
             # Not a swap: nothing is staged, and the active spool is still loaded.
-            if s.assigned == active:
-                event(
-                    EventKind.ACTIVE_UNASSIGNED,
-                    f"spool {active} is no longer in the "
-                    "location; still charging it until the printer reports an unload",
-                )
-            elif s.assigned is not None:
+            if last.assigned == current.active:
+                self.event(ActiveUnassigned(current.active))
+            elif last.assigned is not None:
                 # The staged spool left. The active one was already gone, or left with it.
-                event(
-                    EventKind.STAGING_CANCELLED,
-                    f"spool {s.assigned} is no longer staged; still charging spool {active}",
-                )
-                event(
-                    EventKind.ACTIVE_UNASSIGNED,
-                    f"spool {active} isn't in the location "
-                    "either; still charging it until the printer reports an unload",
-                )
-        elif matches(assigned):
-            event(
-                EventKind.CORRECTION,
-                f"printer already has spool {assigned}'s filament; "
-                f"switching from spool {active} now",
-            )
-            evict = retire(active)
-            active = assigned
-        elif assigned != s.assigned:
-            event(
-                EventKind.SWAP_STAGED,
-                f"spool {assigned} staged; still charging spool "
-                f"{active} until the printer reports an unload",
-            )
+                self.event(StagingCancelled(last.assigned, current.active))
+                self.event(ActiveUnassigned(current.active, staged_left=True))
+            return
+        if self.matches(current.assigned):
+            old = current.active
+            if current.provisional is not None:
+                # The printer settles which spool went in at the unload, as a claim would:
+                # the usage charged provisionally moves to it.
+                moved, since = self.take(current.assigned, "corrected")
+                self.event(Correction(current.active, old, moved, since))
+            else:
+                self.event(Correction(current.assigned, old))
+                self.retire(old)
+                current.active = current.assigned
+            return
+        if current.assigned != last.assigned:
+            self.event(SwapStaged(current.assigned, current.active))
 
-    elif not legacy and active is not None and s.assigned is None and assigned == active:
-        event(EventKind.ACTIVE_UNASSIGNED, f"spool {active} is back in the location")
-    elif not legacy and active is not None and s.assigned != active and assigned == active:
-        event(
-            EventKind.STAGING_CANCELLED,
-            f"spool {s.assigned} is no longer staged; still charging spool {active}",
-        )
+    def in_print(self) -> bool:
+        """Whether an unload at this poll is one during a print.
 
-    # 4. A print starting closes the confirmation window. A print starts at its first
-    # extrusion: a new job is pending until the counter passes where it was first seen.
-    started = False
-    pending_job, pending_at = s.pending_job, s.pending_at
-    if job_id is None or job_id == s.job_id:
-        pending_job = None
-    elif pending_job != job_id:
-        pending_job, pending_at = job_id, reading.extruded
-    elif reading.extruded > pending_at:
-        started = True
-        pending_job = None
-    if started:
-        notice = None
-        if deleted is not None and active is None and assigned is not None:
-            event(
-                EventKind.ASSIGNMENT_CHANGED,
-                f"print started with spool {assigned} "
-                f"assigned; making it active in place of deleted spool {deleted}",
-            )
-            active = assigned
+        It is in a job that started, and in one a poll already saw pending: an unload
+        before the print's first extrusion starts the print (see `print_start`). An unload
+        at the poll that first sees a job isn't: an idle unload followed by a print started
+        on the emptied tool looks the same as a runout in the preheat, and is far more
+        common, so both are a swap before the print.
+        """
+        job_id, last = self.job_id, self.last
+        return job_id is not None and job_id in (last.job_id, last.pending_job)
+
+    def print_start(self) -> None:
+        """4. A print starting closes the confirmation window.
+
+        A print starts at its first extrusion: a new job is pending until the counter
+        passes where it was first seen by more than `FIRST_EXTRUSION_MM`, more than a
+        cancel's ramming counts. A load before that takes the starting point again, and
+        an unload in the job starts the print without the start's effects.
+        """
+        current, job_id, reading = self.current, self.job_id, self.reading
+        if job_id is None or job_id == self.last.job_id:
+            current.pending_job, current.pending_empty = None, False
+            return
+        if self.unloaded and self.in_print():
+            # A runout or a filament change before the first extrusion: the print is under
+            # way, so the swap the unload opened stays open, as for P2 and P3, and no later
+            # count in the job closes it as assumed.
+            current.pending_job, current.pending_empty = None, False
+            current.job_id = job_id
+            return
+        if current.pending_job != job_id:
+            current.pending_job, current.pending_at = job_id, reading.extruded
+            current.pending_empty = reading.material is None
+            return
+        if reading.material is None or current.pending_empty:
+            # A tool with no material counts no print, and its load's count since then
+            # isn't one either (BF23): count from here.
+            current.pending_at = reading.extruded
+            current.pending_empty = reading.material is None
+            return
+        if reading.extruded - current.pending_at <= FIRST_EXTRUSION_MM:
+            return
+        current.pending_job = None
+        current.job_id = job_id
+        current.notice = None
+        # The print takes the load as it is: a tag shown later isn't a fresh load.
+        current.fresh = False
+        if (
+            current.deleted_spool is not None
+            and current.active is None
+            and current.assigned is not None
+        ):
+            self.event(ActiveAtPrint(current.assigned, current.deleted_spool))
+            current.active = current.assigned
         # With the location emptied, no spool is charged to assume: the swap stays open
         # for the next spool assigned. The old spool coming back closes it as of now.
-        if swap is not None and active is None and swap.started_job is None:
-            swap = replace(swap, started_job=job_id)
-        elif swap is not None and active is not None:
-            event(
-                EventKind.SWAP_ASSUMED,
-                f"print started with no Spoolman change since the unload; assuming "
-                f"spool {swap.spool_id} was reloaded and charging it provisionally",
-            )
-            provisional = Provisional(swap.spool_id, swap.mm, job_id)
-            swap = None
-        if not legacy and assigned is not None and assigned != active:
-            msg = (
-                f"print started while spool {assigned} is staged but not loaded; "
-                f"charging spool {active}"
-            )
-            event(EventKind.STAGED_AT_PRINT, msg)
-            if active is not None:
-                notice = Notice(active, EventKind.STAGED_AT_PRINT, msg)
-            if assigned is not None:
-                staged_notice = Notice(assigned, EventKind.STAGED_AT_PRINT, msg)
+        swap = current.swap
+        if swap is not None and current.active is None and swap.started_job is None:
+            current.swap = replace(swap, started_job=job_id)
+        elif swap is not None and current.active is not None:
+            self.event(SwapAssumed(swap.spool_id, job_id))
+            current.provisional = Provisional(swap.spool_id, swap.mm, job_id)
+            current.swap = None
+        if current.assigned is not None and current.assigned != current.active:
+            # With a spool assigned, step 3 or the deleted-spool case above made one active.
+            assert current.active is not None
+            staged = StagedAtPrint(current.assigned, current.active)
+            self.event(staged)
+            current.notice = current.staged_notice = staged
 
-    # A spool is active again after a deletion, including by a claim: it takes the held
-    # usage.
-    if deleted is not None and active is not None:
-        if held:
-            charge(active, held, f"held after spool {deleted} was deleted")
-            event(
-                EventKind.HELD_CHARGED,
-                f"spool {active} is active; charged it {held} mm "
-                f"held after spool {deleted} was deleted",
-            )
-        deleted, held = None, 0
-    elif held and active is not None:
-        charge_held(active)
+    def charge_held(self) -> None:
+        """Held usage goes to a spool that's active, by any step of this poll."""
+        current = self.current
+        if current.active is None:
+            return
+        if current.deleted_spool is not None:
+            # A spool is active again after a deletion, including by a claim.
+            if current.held_mm:
+                self.charge(
+                    current.active,
+                    current.held_mm,
+                    f"held after spool {current.deleted_spool} was deleted",
+                )
+                self.event(HeldCharged(current.active, current.held_mm, current.deleted_spool))
+            current.deleted_spool, current.held_mm = None, 0
+        elif current.held_mm:
+            self.charge_reboot_hold(current.active)
 
-    # 5. Usage since the last charge goes to the active spool.
-    delta = reading.extruded - s.charged
-    if delta > 0:
-        if reading.material is None:
-            event(EventKind.HOLD_EMPTY, "holding usage until filament is reported")
-        elif active is None and deleted is not None:
-            event(EventKind.HOLD_DELETED, f"holding usage since spool {deleted} was deleted")
-            held += delta
-            s = replace(s, charged=reading.extruded)
-        elif active is None:
-            event(EventKind.HOLD_UNASSIGNED, "holding usage: no spool assigned")
-        else:
-            charge(active, delta, "extruded")
-            s = replace(s, charged=reading.extruded)
-            if swap is not None and swap.spool_id == active:
-                swap = replace(swap, mm=swap.mm + delta)
-            if provisional is not None and provisional.spool_id == active:
-                provisional = replace(provisional, mm=provisional.mm + delta)
+    def charge_reboot_hold(self, target: int) -> None:
+        """Charge usage held over a reboot, with no deleted spool, to the active spool."""
+        held = self.current.held_mm
+        self.charge(target, held, "held before the printer restarted")
+        self.event(HeldCharged(target, held))
+        self.current.held_mm = 0
 
-    # 6. Notices that depend on the outcome.
-    # After a deletion, the deleted-spool flag already covers the staged spool.
-    if (
-        (rebooted or s.reboot_pending)
-        and not legacy
-        and assigned is not None
-        and assigned != active
-        and deleted is None
-    ):
-        # `unload_count` restarts with the printer, so an unload just before the reboot
-        # can be missed, leaving the staged spool loaded while the old one is charged.
-        msg = (
-            f"printer restarted while spool {assigned} is staged; an unload just before "
-            f"the restart can be missed, so check which spool is loaded. Still "
-            f"charging spool {active}"
-        )
-        event(EventKind.STAGED_AT_REBOOT, msg)
-        staged_notice = Notice(assigned, EventKind.STAGED_AT_REBOOT, msg)
-    if staged_notice is not None and (staged_notice.spool_id != assigned or assigned == active):
-        staged_notice = None
-    if provisional is not None and provisional.spool_id != active:
-        event(
-            EventKind.PROVISIONAL_KEPT,
-            f"spool {provisional.spool_id} is no longer active; its {provisional.mm} mm "
-            "provisional charge stays",
-        )
-        provisional = None
+    def counted(self) -> bool:
+        """This tool's own counter moved since the last poll.
 
-    resync = unloaded or active != s.active or out.claimed
-    out.state = replace(
-        s,
-        needs_sync=s.needs_sync or resync,
-        sync_attempts=0 if resync else s.sync_attempts,
-        active=active,
-        assigned=assigned,
-        evict=evict,
-        swap=swap,
-        job_id=job_id if started else s.job_id,
-        pending_job=pending_job,
-        pending_at=pending_at,
-        notice=notice,
-        held_mm=held,
-        deleted_spool=deleted,
-        staged_notice=staged_notice,
-        provisional=provisional,
-        since_load=window,
-        extruded=reading.extruded,
-        reboot_pending=False,
-    )
-    return out
+        `printing` is the printer's, so it's true for every tool: only a tool whose own
+        counter moved printed. Across a reboot the counters aren't comparable, so only
+        what the tool counted since the boot, from 0, is new.
+        """
+        return self.reading.extruded > (0 if self.rebooted else self.last.extruded)
+
+    def printed_empty(self) -> bool:
+        """A user's print is running with no material reported on this tool, and the
+        tool has counted during it: at this poll, or at an earlier one that set the flag.
+
+        On a first poll there's no last counter, so it's false.
+        """
+        if not self.printing or self.reading.material is not None:
+            return False
+        if self.last.boot_id is None:
+            return False
+        return self.last.printed_empty or self.counted()
+
+    def usage(self) -> None:
+        """5. Usage since the last charge goes to the active spool."""
+        current, reading = self.current, self.reading
+        delta = reading.extruded - current.charged
+        # The print's tail: usage between the last poll of a print through this empty tool
+        # and the end of the print, seen once the job is gone. A reboot drops the tail with
+        # the counter. While the job is still there, as at a filament change's question,
+        # the usage is held: it may be a reload's feed.
+        tail = self.last.printed_empty and self.job_id is None and not self.rebooted
+        if delta > 0 and reading.material is None and self.counted() and (self.printing or tail):
+            # That filament came from no spool. `charged` is one watermark, so this also
+            # drops usage held at earlier polls of this empty tool, a load's feed included.
+            self.event(LostEmpty(delta))
+            current.charged = reading.extruded
+            delta = 0
+        if delta > 0:
+            if reading.material is None:
+                self.event(HoldEmpty())
+            elif current.active is None and current.deleted_spool is not None:
+                self.event(HoldDeleted(current.deleted_spool))
+                current.held_mm += delta
+                current.charged = reading.extruded
+            elif current.active is None:
+                self.event(HoldUnassigned())
+            else:
+                self.charge(current.active, delta, "extruded")
+                current.charged = reading.extruded
+        elif current.held_mm and current.active is None and current.deleted_spool is None:
+            # Usage kept over a reboot is still held, though there's no new usage this poll.
+            self.event(HoldEmpty() if reading.material is None else HoldUnassigned())
+
+    def notices(self) -> None:
+        """6. Notices that depend on the outcome."""
+        current = self.current
+        # After a deletion, the deleted-spool flag already covers the staged spool.
+        if (
+            (self.rebooted or self.last.reboot_pending)
+            and current.assigned is not None
+            and current.assigned != current.active
+            and current.deleted_spool is None
+        ):
+            # `unload_count` restarts with the printer, so an unload just before the
+            # reboot can be missed, leaving the staged spool loaded while the old one is
+            # charged.
+            current.staged_notice = StagedAtReboot(current.assigned, current.active)
+            self.event(current.staged_notice)
+        staged = current.staged_notice
+        if staged is not None and (
+            staged.staged != current.assigned or current.assigned == current.active
+        ):
+            current.staged_notice = None
+
+    def finish(self) -> None:
+        current, last = self.current, self.last
+        self.out.resync = self.unloaded or current.active != last.active or self.out.claimed
+        current.extruded = self.reading.extruded
+        current.reboot_pending = False
+        current.printed_empty = self.printed_empty()

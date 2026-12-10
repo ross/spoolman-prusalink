@@ -72,8 +72,8 @@ failure shapes the bridge handles.
 
 | Endpoint | What the bridge uses | What the firmware does | Failure shapes the bridge handles |
 | --- | --- | --- | --- |
-| `GET /api/v1/status` | `printer.state`, `job.id`. Idle states for a write are `IDLE`, `FINISHED`, `READY`, `STOPPED`; busy are `PRINTING`, `PAUSED`, `BUSY`, `ATTENTION`. The state also sets the poll interval. | Emits `IDLE`, `BUSY`, `PRINTING`, `PAUSED`, `FINISHED`, `STOPPED`, `ATTENTION`. Never `READY`. `job` is present only while a job runs: it disappears the moment a print finishes or stops. | Connection refused or timeout (printer off, C2). Non-2xx (C9). |
-| `GET /api/v1/filament` | `boot_id`, and per tool `index`, `extruded`, `unload_count`, `extruded_at_unload`, `material{name,color,instance_uuid}`, or no `material` when empty. | One entry per enabled tool, in index order, with gaps for disabled tools. UUIDs only on Core One and Core One L, and only on tool 0. | 404 (stock firmware, X10). 200 without `boot_id` or `extruded` (MINI, MK3.5). Both read as `NoFilamentEndpoint`. |
+| `GET /api/v1/status` | `printer.state`, `job.id`. Idle states for a write are `IDLE`, `FINISHED`, `STOPPED`; busy are `PRINTING`, `PAUSED`, `BUSY`, `ATTENTION`. The state also sets the poll interval. | Emits `IDLE`, `BUSY`, `PRINTING`, `PAUSED`, `FINISHED`, `STOPPED`, `ATTENTION`. Never `READY`. `job` is present only while a job runs: it disappears the moment a print finishes or stops. | Connection refused or timeout (printer off, C2). Non-2xx (C9). |
+| `GET /api/v1/filament` | `boot_id`, and per tool `index`, `extruded`, `unload_count`, `extruded_at_unload`, `material{name,color,instance_uuid}`, or no `material` when empty. | One entry per enabled tool, in index order, with gaps for disabled tools. UUIDs only on Core One and Core One L, and only on tool 0. | 404 (stock firmware, X10). 200 without `boot_id`, `extruded` or `unload_count` (MINI, MK3.5). Both read as `NoFilamentEndpoint`. |
 | `GET /api/version` | `printer`, the type code, read once per boot for the model check (W10). | `type.version.subversion`, such as `8.1.0`. | Non-2xx: the model check is retried next boot. |
 | `GET /api/v1/job` | `file.display_name` or `file.name`, read once per new job ID, to recognize the sync job (W6). 204 when no job. | 204 whenever there's no job, including right after `FINISHED` or `STOPPED`. `state` is `PRINTING`, or `PAUSED` for both paused and attention. | None special. |
 | `PUT /api/v1/files/{storage}/{name}` | Headers `Print-After-Upload: ?1`, `Overwrite: ?1`, text body. Starts the sync job. | 201 with the file info, no job ID. 409 when the file exists without `Overwrite`, when the file is being printed, or when the state isn't `IDLE`, `READY`, `STOPPED` or `FINISHED` ("Can't print right now"; the file stays). | 409 (W3). Other 4xx/5xx logged once. |
@@ -99,9 +99,9 @@ One `Simulation` holds a list of printers. Each printer has:
 
 - `name`, `port`, `api_key`, `model`: a type code from `PRINTER_MODELS` in
   `printer_sync.py`. The model decides the `M862.3` name, whether UUIDs are
-  stored (Core One and Core One L only), the retraction gap (27 mm on INDX,
-  40 mm on the Nextruder and XL), and the tool limit (8 on INDX, 5 on XL, 1
-  elsewhere).
+  stored (Core One, Core One Oak and Core One L only), the retraction gap
+  (27 mm on INDX, 40 mm on the Nextruder and XL), and the tool limit (8 on
+  INDX, 5 on XL, 1 elsewhere).
 - `firmware`: `full` (counters and unload fields), `no_counters` (MINI and
   MK3.5: material only), `no_endpoint` (404). Switchable at run time, so a
   "firmware update" can turn counters on.
@@ -150,14 +150,14 @@ the middle sees a partial value, as on a real printer.
 | Unload | `unload_count += 1`, `extruded_at_unload = extruded`, `material` moves to `previous`, `loaded = false`. Covers the menu, `M702`, `M600`, runout, stuck-filament recovery, pulling filament out during a load, and the idle sensor clear below. | `store_definition.cpp:258`, `pause.cpp:1278`; seen live (S1, S2) |
 | Load | Three phases. Feed: the first `gap` mm fill the gap and don't count, the rest counts with no `material` reported. Then the material is set. Then the purge counts under the new material. A menu load on a Core One L measured 116 mm in total. | `pause.cpp:797`; seen live (S2, the held load usage) |
 | Load from the menu, with a preset | `material` becomes the preset's name with no color and no UUID; `previous` is replaced. "Ask for color" gives the preset's name plus the chosen color and clears the UUID. A plain load, `M701`, and autoload all go through this menu. Any preset, including PPS and PPA (W8). | Follow-up A; README (W8) |
-| Load from a tag (ANFC) | Sets name, color and UUID. Core One and Core One L only. | Follow-up A; seen live (S1) |
-| Runout, `M600`, jam | During a print: state `ATTENTION` while the dialog waits, `PAUSED` once handled until resumed, then `PRINTING`. The unload counts as above. The reload restores `previous` as `material`, so the printer keeps showing the old spool. A jam adds an extra purge after the reload. A jam cleared without unloading counts nothing. | `printer_state.cpp:238`, `M600.cpp:282`; seen live (P2, P6) |
-| Print start | Job ID incremented at once. `PRINTING` during the file scan, a brief `IDLE` with no `job` object, then `PRINTING`. A configurable preheat delay before the first extrusion, so P8 is possible. | `marlin_server.cpp:2301`, `printer_state.cpp:379` |
+| Load from a tag (ANFC) | Sets name, color and UUID. Core One, Core One Oak and Core One L only. | Follow-up A; seen live on 2026-12-08 (F4) |
+| Runout, `M600`, jam | During a print: state `ATTENTION` throughout, with the `job`, until the reload ends; then `PRINTING` by itself, with no Resume (F8, F9). The unload counts as above, and the filament stays in the sensor until it's pulled. The reload restores `previous` as `material`, so the printer keeps showing the old spool. A jam adds an extra purge after the reload. A jam cleared without unloading counts nothing. | `printer_state.cpp:238`, `M600.cpp:282`; traced (F8, F9); the older P2 and P6 sightings of `PAUSED` are superseded |
+| Print start | Job ID incremented at once. `PRINTING` during the file scan, then `IDLE` with no `job` object: a brief blip, or about 13 s of vent move on a Core One L, which reads `ATTENTION` with the `job` after a preview question (F5). Then `PRINTING`. A configurable preheat delay before the first extrusion, so P8 is possible. | `marlin_server.cpp:2301`, `printer_state.cpp:379` |
 | Pause and resume | `PAUSED` then `PRINTING`; the counter holds, then continues. | P11 |
 | Cancel | `PRINTING` while parking, then `STOPPED`. `job` disappears. | Seen live (P7) |
 | Finish | `PRINTING` while parking, then `FINISHED`. `job` disappears. `FINISHED` and `STOPPED` persist with no timeout until dismissed on the screen, and a new print can start without dismissing. | Answer 5; seen live |
-| Sync job | 409 unless the state allows a print. Assigns a job ID, shows `PRINTING` (with the start blip) for the scan and park time, a few seconds, with `display_name` equal to the file name, applies the G-code, then `FINISHED`. No extrusion. | Answers 5 to 7; seen live (W1, W6) |
-| Model check | An `M862.3` naming another model (not this one or its MMU3 variant) stops the job in `ATTENTION` until tapped through on the page, or at once with the auto-accept toggle. | README (W10) |
+| Sync job | 409 unless the state allows a print. Assigns a job ID, shows `PRINTING` for the homing and the park time (no vent step, since it uses no tool: F10; the one-cycle `IDLE` blip of `PrintInit` still happens on the printer, and no trace has seen it), with `display_name` equal to the file name, applies the G-code, then `FINISHED`. No extrusion. | Answers 5 to 7; seen live (W1, W6) |
+| Print preview | The job is counted first. A failed `M862` check, such as an `M862.3` for a model outside the printer's compatibility group, holds the job in `ATTENTION` until tapped through or cancelled on the page. A per-printer `checks` setting ignores, warns or aborts. A print started from the page asks about the tools it uses: one with no filament, a disabled one, or one holding another type than its segment names. | F27, F28 |
 | Power-panic resume | Reboot as above, then the same job ID continues in `PRINTING`. | Decided (P12); the kept ID is from source |
 | Manual extrude and retract | Retract grows `gap` up to the clamp and changes nothing else. Extrude fills `gap` first, then counts. | Answer 2; C6 |
 | Idle sensor clear | Outside a print, selecting a tool whose sensor sees no filament while it has a `material` counts an unload. Multi-tool only in practice. | `filament_sensors_handler.cpp:306` |
@@ -174,8 +174,8 @@ when its dock is calibrated. The XL has up to five heads, enabled per dwarf.
 - A tool change is not an unload, and the state stays `PRINTING` through it.
   Slicer ramming or retract before `T<n>` counts on the old tool (retract
   only grows its gap); the purge after pickup counts on the new tool. The
-  change itself moves no filament. The simulator applies a `toolchange_purge_mm`
-  to the incoming tool at each change.
+  change itself moves no filament. The simulator runs the stock slicer
+  profile's moves at each change (`simulator/slicer.py`).
 - No UUIDs. INDX and XL builds have no ANFC, so `material` is `{name,
   color?}` and `M865.1` is a no-op for UUIDs. The UUID correction (S12) and
   UUID drift can't happen there, and the per-tool write job can't carry a
@@ -184,7 +184,7 @@ when its dock is calibrated. The XL has up to five heads, enabled per dwarf.
   `I<n>` selects which tool's filament to read or modify. `M865 I<empty tool>
   L<n>` copies "none" and counts as an unload of `n`.
 - Type codes and model names, already in `PRINTER_MODELS`: XL `3.1.0` and
-  `5.1.0` as `XL`, XL+ `3.1.1` as `XLP` (not in the bridge's table yet),
+  `5.1.0` as `XL`, XL+ `3.1.1` as `XLP`,
   Core One INDX `7.10.0` as `COREONEINDX`, Core One L INDX `8.10.0` as
   `COREONEL-INDX`.
 - Nothing else in PrusaLink says how many tools there are or which is
@@ -204,16 +204,16 @@ the bridge miss an unload (Q2, X6).
 | Unload | tool | Counts an unload, keeps `previous` | Swaps, C7 |
 | Extrude / retract | tool, mm | Gap-aware manual moves | C6 |
 | Select tool | tool | Multi-tool; may trigger the idle sensor clear | Multi-tool |
-| Start print | segments of (tool, slicer mm); duration; preheat seconds; color changes (`M600`) at given mm | New job ID, start blip, extrusion at rate | P1 to P11, Q4 |
+| Start print | segments of (tool, slicer mm); duration; preheat seconds; color changes (`M600`) at given mm | New job ID, start blip or vent move, extrusion at rate | P1 to P11, Q4 |
 | Pause / resume / cancel | | State changes | P7, P8, P11 |
 | Dismiss | | `FINISHED` or `STOPPED` to `IDLE` | W2, poll interval |
-| Runout now | tool | `ATTENTION`, unload, waits for a load, then `PAUSED` | P2 to P4, M5a |
+| Runout now | tool | `ATTENTION`, unload, waits for the pull and a load, then `PRINTING` by itself | P2 to P4, M5a |
 | Jam now | tool | As runout, plus extra purge on reload; or clear without unloading | P6 |
 | Reboot | | New boot ID | C1, C3, C8 |
 | Power off / on / hang | | Listener closed, open, or silent | C2, X8 |
 | Power loss and resume | | Reboot that keeps the job | P12 |
 | Fault | none, bad key, 500 | | C9 |
-| Firmware | full, no counters, no endpoint | | X10, no-`unload_count` paths |
+| Firmware | full, no counters, no endpoint | | X10 |
 | Sensor | report no material while loaded, and back | `material` omitted | C7 |
 | Counter anomaly | step `extruded` back; set `extruded_at_unload` out of range | | C4, C5 |
 | Tap through | | Clears a model-check `ATTENTION` | W10 |
@@ -232,7 +232,8 @@ bridge starts sending is visible at once. Lines it honors:
 - `G28 O`: no effect; the page notes "homed".
 - `M865 X R N"<name>" T<n> B<n> P<n> C<n> D<n> E<n> F1 G1 O"#rrggbb" L<tool>`:
   writes tool `L`'s ad-hoc slot: name (1 to 7 characters from
-  `a-zA-Z0-9_-`, else the job fails), color, and temperatures: the
+  `a-zA-Z0-9_-`; F10 in printer-behaviors.md says what another name does),
+  color, and temperatures: the
   filament endpoint reports nozzle, preheat and bed, and the rest are for
   display. `R`
   clears everything first, including the UUID, as the firmware does.
@@ -242,7 +243,8 @@ bridge starts sending is visible at once. Lines it honors:
   Dropped elsewhere.
 - `M117 <text>`: stored as the last message and shown on the page.
 
-A parse error fails the job in `ATTENTION` with the offending line.
+No line stops the job: one the firmware can't run does what it reads, or
+nothing, as in the firmware, and the job ends `FINISHED`.
 
 ## Architecture
 
@@ -259,9 +261,11 @@ A parse error fails the job in `ATTENTION` with the offending line.
   simulator/
     __main__.py      # python -m simulator -c simulator/sim.example.toml
     config.py        # the TOML: printers, tools, ports, time scale
-    model.py         # Simulation, SimPrinter, SimTool, the state machine
+    model.py         # Simulation, SimPrinter, the state machine
+    tool.py          # SimTool and Material
     prusalink.py     # the PrusaLink clone, one aiohttp app per printer
     gcode.py         # the sync-job parser
+    sync.py          # the sync-job interpreter
     control.py       # the simulator's own API and SSE stream
     static/index.html, app.js, app.css   # the page, no build step
     seed.py          # creates spools and locations in Spoolman
@@ -273,12 +277,11 @@ A parse error fails the job in `ATTENTION` with the offending line.
   `127.0.0.1` unless `--host` says otherwise, for a bridge running in a
   container with `--network host`.
 - **Config.** One TOML file. Per printer: `name`, `model`, `api_key`,
-  `firmware`, and `[[tools]]` with an optional initial material, counters
+  `firmware`, `checks`, and `[[tools]]` with an optional initial material, counters
   and `enabled`, so a run can start with filament loaded and usage on the
   clock (B1). Global: `time_scale`, `print_rate_mm_s`, `feed_ratio`,
   `sync_job_seconds`, `preheat_seconds`, `load_feed_mm`, `purge_mm`,
-  `toolchange_purge_mm`, `start_blip_seconds`, `auto_accept_model_check`,
-  `host`.
+  `start_blip_seconds`, `host`.
 - **Bridge config output.** `python -m simulator bridge-config` prints a
   `[[printers]]` block for the bridge with every URL and key, and one
   location per tool named `<printer> T<n+1>` (or `<printer>` for one tool),
@@ -313,7 +316,7 @@ against.
 | C1 to C9 | Reboot, power off and on for hours (time scale), counter step back, `extruded_at_unload` out of range, sensor fault, firmware switch, bad key and 500 |
 | W1 to W14 | Upload accepted when idle, 409 when not, the job visible with its file name, `M865`, `M865.1` and `M117` applied, a wrong model stopping in `ATTENTION`, the stuck-write toggle |
 | M1 to M7 | Nothing from the simulator; stop or break Spoolman |
-| B1 to B6 | Initial counters in config, restart the bridge mid-print |
+| B1 to B4 | Initial counters in config, restart the bridge mid-print |
 | X1 to X16 | Two or more printers, the actions above on each, power off one |
 | Multi-tool | Tools per printer, per-tool actions, prints with a tool sequence, `M865 L<n>`, disabled tools, no UUIDs on INDX and XL |
 
@@ -324,7 +327,7 @@ step maps to one or two actions.
 
 1. **Model and PrusaLink clone.** `model.py`, `prusalink.py`, `config.py`,
    `__main__.py`, one printer and one tool. Acceptance: the bridge's `once`
-   command against it in dry run logs a baseline; a load, unload and reboot
+   command against it logs a baseline; a load, unload and reboot
    driven with `curl` on the control API appear in the bridge's log as the
    right events.
 2. **The page.** Cards, buttons and the event log over SSE. Acceptance: S1
@@ -353,11 +356,13 @@ step maps to one or two actions.
   intervals accept any positive number, so test runs set `poll_printing = 2`
   and `poll_idle = 3`. The time scale only shortens prints and outages.
 - **The start blip is on by default.** A real print start shows `IDLE` with
-  no job for a moment. The bridge should survive a poll landing there, so
-  the simulator reproduces it, with a config switch to turn it off when it
-  gets in the way.
-- **The model check stops by default.** Faithful, with an auto-accept
-  toggle in config and on the page for when it's not what's being tested.
+  no job for one server cycle, or for about 13 s while the chamber vents
+  move on a Core One L (F5). The bridge should survive a poll landing
+  there, so the simulator reproduces both: the blip with a config switch to
+  turn it off when it gets in the way, and the move with `vents_seconds`,
+  0 by default.
+- **The print preview warns by default**, as the firmware does. A printer's
+  `checks` setting, in config and on the page, ignores or aborts instead.
 - **Counters report the floor** of a float, so a slow print still shows the
   counter moving between polls.
 - **Load lengths are configurable, not fixed.** The measured 116 mm is the
@@ -369,12 +374,13 @@ step maps to one or two actions.
 
 These aren't simulator work, but the simulator makes each one testable.
 
-- `XLP` (`3.1.1`) is missing from `PRINTER_MODELS`.
-- The start blip: a poll that lands on the brief `IDLE` with no `job` during
-  a print start sees an idle printer with no job and could run a sync job
-  into the start of a user print. The upload would fail with 409 once the
-  print is under way, but if it lands first, the user's print is refused.
-  Worth a scenario once the simulator can produce the blip.
+- The start's `IDLE`: a poll that lands on `IDLE` with no `job` during a
+  print start sees an idle printer with no job and could run a sync job
+  into the start of a user print. It lasts one server cycle for the blip
+  and about 13 s for a vent move (F5). The firmware doesn't refuse the
+  upload there: it answers 2xx and drops it, and the user's print goes on
+  (F15), so the sync job never runs (BF30). The simulator now produces
+  both.
 - `FINISHED` persists, so a printer that finished a print days ago still
   reads as idle, which is what the bridge wants. But `/api/v1/job` returns
   204 then, and the bridge's job-name cache keeps the last ID; nothing
@@ -390,8 +396,7 @@ These aren't simulator work, but the simulator makes each one testable.
   bridge would write the wrong preheat, and a menu load of those presets
   that otherwise matches would still get a sync job. With printer sync off,
   every such menu load reports preheat drift. Check every preset value per
-  model, and the simulator's `PRESET_TEMPERATURES`, which has the same
-  values.
+  model. The simulator's models already hold their builds' values.
 
 ## Running it
 
@@ -399,7 +404,7 @@ These aren't simulator work, but the simulator makes each one testable.
 pip install -e '.[sim]'
 python -m simulator -c simulator/sim.example.toml
 python -m simulator seed --spoolman http://127.0.0.1:7912
-python -m simulator bridge-config > /tmp/bridge.toml   # then set spoolman.url, dry_run, poll_*
+python -m simulator bridge-config > /tmp/bridge.toml   # then set spoolman.url, poll_*
 PYTHONPATH=src python -m spoolman_prusalink -c /tmp/bridge.toml run
 ```
 

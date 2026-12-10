@@ -1,0 +1,139 @@
+# The tag station: an ESP32 with a PN5180 reader. See README.md for the wiring and
+# docs/nfc-tags.md for the plan.
+
+substitutions:
+  name: tag-station
+  # The pins are for an ESP32-DevKitC with a WROVER module, which keeps GPIO16 and GPIO17 for
+  # its PSRAM. For an ESP-WROOM-32 development board, the plan's table uses GPIO16 for
+  # busy_pin, GPIO17 for reset_pin, and GPIO4 for irq_pin. These pins work there too.
+  board: esp32dev
+  clk_pin: GPIO18
+  miso_pin: GPIO19
+  mosi_pin: GPIO23
+  cs_pin: GPIO5
+  busy_pin: GPIO34
+  reset_pin: GPIO27
+  irq_pin: GPIO35
+
+esphome:
+  name: ${name}
+  friendly_name: Tag station
+  min_version: 2026.11.0
+
+esp32:
+  board: ${board}
+  framework:
+    type: esp-idf
+
+external_components:
+  # A fork of randybb/esphome-components, pinned to a commit: upstream changes often and has
+  # one author. The pin is upstream's 7cecbc4 plus one fix, which loads the ISO 15693 RF
+  # configuration before a write. Without it, a write from an API action never reaches the
+  # tag. Upstream's next commit, 4933f76, needs helpers that ESPHome 2026.11 doesn't have.
+  - source:
+      type: git
+      url: https://github.com/ross/esphome-components
+      ref: 6655b0aef9b764ca81cfcc1e68bc114ae4671ffc
+    components: [pn5180, openprinttag]
+  - source:
+      type: local
+      path: components
+
+logger:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # The device's own access point, for when it can't join the network
+  ap:
+    password: !secret ap_password
+
+captive_portal:
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+  # The second stage: the tool's two actions. See "Actions" in README.md.
+  actions:
+    - action: read_tag
+      supports_response: only
+      then:
+        - api.respond:
+            data: !lambda id(station).read(root);
+    - action: write_tag
+      variables:
+        uid: string
+        offset: int
+        data: string
+      supports_response: status
+      then:
+        - lambda: id(station).write(uid, offset, data);
+        - api.respond:
+            success: !lambda return id(station).write_error().empty();
+            error_message: !lambda return id(station).write_error();
+
+spi:
+  clk_pin: ${clk_pin}
+  miso_pin: ${miso_pin}
+  mosi_pin: ${mosi_pin}
+
+pn5180:
+  id: reader
+  cs_pin:
+    number: ${cs_pin}
+    # GPIO5 is the usual chip select on these boards. It idles high, which the strap wants.
+    ignore_strapping_warning: true
+  busy_pin: ${busy_pin}
+  reset_pin: ${reset_pin}
+  irq_pin: ${irq_pin}
+
+# The first stage: the upstream decoder reports a tag's UID and fields, which checks the
+# hardware.
+openprinttag:
+  id: spool
+  pn5180_id: reader
+
+# The second stage: keeps the tag's memory for the two actions.
+tag_station:
+  id: station
+  pn5180_id: reader
+
+text_sensor:
+  - platform: pn5180
+    name: Tag UID
+  - platform: openprinttag
+    type: brand_name
+    name: Brand
+  - platform: openprinttag
+    type: material_type
+    name: Material type
+  - platform: openprinttag
+    type: material_name
+    name: Material name
+  - platform: openprinttag
+    type: primary_color
+    name: Color
+
+sensor:
+  - platform: openprinttag
+    type: nominal_weight
+    name: Nominal weight
+  - platform: openprinttag
+    type: actual_weight
+    name: Actual weight
+  - platform: openprinttag
+    type: consumed_weight
+    name: Consumed weight
+  - platform: openprinttag
+    type: remaining_weight
+    name: Remaining weight
+  - platform: openprinttag
+    type: min_print_temperature
+    name: Minimum print temperature
+  - platform: openprinttag
+    type: max_print_temperature
+    name: Maximum print temperature
