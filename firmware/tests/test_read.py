@@ -678,6 +678,59 @@ def test_minimal_purge_fail_closed(text, problem):
         read.minimal_purge(text)
 
 
+@pytest.mark.parametrize(
+    ("values", "bits"),
+    [
+        ({"HAS_INDX": True}, 0xFF),
+        ({"HAS_INDX": False, "PRINTER_IS_PRUSA_COREONE": True}, 1),
+        ({"HAS_INDX": False, "PRINTER_IS_PRUSA_COREONEL": True}, 1),
+        ({"HAS_INDX": False, "PRINTER_IS_PRUSA_iX": True}, 1),
+        ({"HAS_INDX": False}, 0),
+    ],
+)
+def test_high_flow_nozzles(values, bits):
+    names = ("COREONE", "COREONEL", "iX")
+    printers = {f"PRINTER_IS_PRUSA_{n}": False for n in names}
+    assert read.high_flow_nozzles(fixtures.DEFAULTS_HPP, macros(**{**printers, **values})) == bits
+
+
+@pytest.mark.parametrize(
+    ("body", "bits"),
+    [("0", 0), ("3", 3), ("0x0f,", 15), ("1<<2", 4), ("0x1 << 3 ,", 8)],
+)
+def test_high_flow_nozzles_reads_each_form(body, bits):
+    text = f"inline constexpr uint8_t nozzle_is_high_flow {{\n    {body}\n}};\n"
+    assert read.high_flow_nozzles(text, macros()) == bits
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("inline constexpr uint8_t nozzle_is_hardened { 0 };\n", "0 nozzle_is_high_flow"),
+        (
+            "inline constexpr uint8_t nozzle_is_high_flow { 0 };\n" * 2,
+            "2 nozzle_is_high_flow declarations",
+        ),
+        (
+            "#if A()\ninline constexpr uint8_t nozzle_is_high_flow { 0 };\n#endif\n",
+            "nozzle_is_high_flow is declared inside an #if",
+        ),
+        (
+            "inline constexpr uint8_t nozzle_is_high_flow { ALL_TOOLS };\n",
+            r"can't read nozzle_is_high_flow \{ ALL_TOOLS \}",
+        ),
+        (
+            "inline constexpr uint8_t nozzle_is_high_flow {\n#if A()\n1,\n#endif\n};\n",
+            r"can't read nozzle_is_high_flow \{  \}",
+        ),
+        ("inline constexpr uint8_t nozzle_is_high_flow { 1 << 0", "unbalanced braces"),
+    ],
+)
+def test_high_flow_nozzles_fail_closed(text, problem):
+    with pytest.raises(Unreadable, match=rf"{read.DEFAULTS_FILE}: {problem}"):
+        read.high_flow_nozzles(text, macros(A=False))
+
+
 def test_aliases():
     assert read.aliases(fixtures.DATA_UTILS_CPP) == {"TPU": "FLEX"}
 

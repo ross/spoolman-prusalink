@@ -207,6 +207,42 @@ def test_load_reads_every_builds_auto_retract_and_unload_purge(name, retract, pu
     assert (build.auto_retract, build.unload_purge_mm) == (retract, purge)
 
 
+@pytest.mark.parametrize(
+    ("name", "bits"),
+    [
+        ("MK4", 0),
+        ("MK3.5", 0),
+        ("MINI", 0),
+        ("XL", 0),
+        ("XL_DEV_KIT", 0),
+        ("iX", 1),
+        ("COREONE", 1),
+        ("COREONEL", 1),
+        ("COREONE_INDX", 0xFF),
+        ("COREONEL_INDX", 0xFF),
+    ],
+)
+def test_load_reads_every_builds_high_flow_nozzles(name, bits):
+    assert compare.load(fixtures.FakeSource()).builds[name].high_flow_nozzles == bits
+
+
+@pytest.mark.parametrize(
+    ("bits", "tools", "flag"),
+    [
+        (0, 1, False),
+        (1, 1, True),
+        (0xFF, 1, True),
+        (0, 8, False),
+        (0xFF, 8, True),
+        (0b11111, 5, True),
+        (1, 5, "tools 0"),
+        (0b10100, 5, "tools 2, 4"),
+    ],
+)
+def test_high_flow_of(bits, tools, flag):
+    assert compare.high_flow_of(bits, tools) == flag
+
+
 @pytest.mark.parametrize("name", sorted(EXTRUDERS))
 def test_load_reads_the_power_panic_purge_on_indx_only(name):
     # The iX has a nozzle cleaner but isn't a Core One: its resume only wipes.
@@ -519,6 +555,7 @@ def build(name, features, tools, gap_mm, presets):
         panic_purge=None,
         auto_retract=AutoRetract(20.0, True),
         unload_purge_mm=0.0,
+        high_flow_nozzles=0,
         feature_names=INPUT_SHAPER,
         extruders=None,
         mmu=None,
@@ -739,6 +776,26 @@ def test_model_differences():
         # the door table notices the Core One's PPS. A model the simulator lacks has no
         # presets to compare.
         Difference("bridge HT_IDLER_DOOR", None, None, "materials", [], ["PPS"]),
+    ]
+
+
+def test_high_flow_differences():
+    firmware, copies = synthetic()
+    mk4, xl = firmware.builds["MK4"], firmware.builds["XL"]
+    builds = {
+        **firmware.builds,
+        "MK4": replace(mk4, high_flow_nozzles=1),
+        "XL": replace(xl, high_flow_nozzles=0b101),  # some tools: the flag can't say so
+    }
+    firmware = replace(firmware, builds=builds)
+    sim = dict(copies.sim_models)
+    sim["7.1.0"] = replace(sim["7.1.0"], high_flow=True)
+    copies = replace(copies, sim_models=sim)
+    s = "simulator MODELS"
+    assert compare.compare(firmware, copies) == [
+        Difference(s, "1.4.0", None, "high_flow", True, False),
+        Difference(s, "3.1.0", None, "high_flow", "tools 0, 2", False),
+        Difference(s, "7.1.0", None, "high_flow", False, True),
     ]
 
 

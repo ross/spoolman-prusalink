@@ -34,6 +34,7 @@ ADVANCED_FILE = "include/marlin/Configuration_adv.h"
 MMU_CONFIG_FILE = "lib/Marlin/Marlin/src/feature/prusa/MMU2/mmu2_config.h"
 MMU_FILE = "lib/Marlin/Marlin/src/feature/prusa/MMU2/mmu2_mk4.cpp"
 MMU_HEADER_FILE = "lib/Marlin/Marlin/src/feature/prusa/MMU2/mmu2_mk4.h"
+DEFAULTS_FILE = "src/persistent_stores/store_instances/config_store/defaults.hpp"
 
 
 def configuration_file(name: str) -> str:
@@ -1055,6 +1056,37 @@ def minimal_purge(text: str) -> float:
     except ValueError as e:
         raise Unreadable(PAUSE_SETTINGS_FILE, str(e)) from None
     return float(found[0])
+
+
+_HIGH_FLOW = re.compile(r"\binline\s+constexpr\s+uint8_t\s+nozzle_is_high_flow\s*\{")
+_BITS = re.compile(r"(0x[0-9A-Fa-f]+|\d+)(?:\s*<<\s*(\d+))?")
+
+
+def high_flow_nozzles(text: str, macros: Macros) -> int:
+    """Return one build's default `nozzle_is_high_flow`: a bitset of the physical tools
+    whose nozzle is high flow, which doubles a load's purge (`pause_settings.cpp`).
+
+    The declaration has to appear once, outside any `#if`. The build's text of its
+    initializer has to be one integer, in decimal or hex, or one shifted left by a decimal
+    count, with an optional trailing comma.
+    """
+    try:
+        text = _strip_comments(text)
+        found = list(_HIGH_FLOW.finditer(text))
+        if len(found) != 1:
+            raise ValueError(f"{len(found)} nozzle_is_high_flow declarations")
+        m = found[0]
+        if _scope_at(text, m.start()) != ["line"]:
+            raise ValueError("nozzle_is_high_flow is declared inside an #if")
+        end = _closing_brace(text, m.end() - 1)
+        body = " ".join(active_lines(text[m.end() : end - 1].splitlines(), macros)).strip()
+        value = _BITS.fullmatch(body.removesuffix(",").strip())
+        if not value:
+            raise ValueError(f"can't read nozzle_is_high_flow {{ {body} }}")
+    except ValueError as e:
+        raise Unreadable(DEFAULTS_FILE, str(e)) from None
+    bits = int(value.group(1), 0)
+    return bits << int(value.group(2)) if value.group(2) else bits
 
 
 def _pause_body(text: str, name: str, macros: Macros) -> tuple[tuple[int, int], str] | None:

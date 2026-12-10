@@ -8,12 +8,13 @@ a copy differs. A difference on `EXPECTED` is reported but doesn't fail the chec
 
 Each build also carries its preset filaments, its extruder numbers (steps per mm,
 filament change lengths, ramming sequences, the nozzle cleaner's purge, the auto-retract's
-threshold and cold unload, the purge before an unload, and the power-panic resume's
-purge) and what its G-code checks know (the compatibility mode and the `M862.6` feature
-names), which the simulator's models copy. The simulator's `GROUPS` copies every name a
-file's `M862.3` can carry, with its compatibility group, and its `MINIMAL_PURGE_MM` copies
-the shortest purge a load runs. Its `simulator.mmu` copies the MMU3's tool-change and load
-lengths and its ramming, which the MK4, Core One and Core One L builds share.
+threshold and cold unload, the purge before an unload, the power-panic resume's purge,
+and which tools' nozzles default to high flow) and what its G-code checks know (the
+compatibility mode and the `M862.6` feature names), which the simulator's models copy.
+The simulator's `GROUPS` copies every name a file's `M862.3` can carry, with its
+compatibility group, and its `MINIMAL_PURGE_MM` copies the shortest purge a load runs. Its
+`simulator.mmu` copies the MMU3's tool-change and load lengths and its ramming, which the
+MK4, Core One and Core One L builds share.
 This module's `MAIN_BOARDS`, which `BOARD_IS` follows, copies each build's main board.
 """
 
@@ -221,6 +222,9 @@ class Build:
     panic_purge: CleanerPurge | None
     auto_retract: AutoRetract | None  # None without HAS_AUTO_RETRACT
     unload_purge_mm: float  # what an unload purges before the ramming
+    # The default `nozzle_is_high_flow`: a bitset of the physical tools with a high-flow
+    # nozzle, which doubles a load's purge.
+    high_flow_nozzles: int
     feature_names: frozenset[str]  # the `M862.6` names it knows
     extruders: int | None  # `EXTRUDERS`, read on HAS_MMU2 builds only
     mmu: MmuBuild | None  # read on HAS_MMU2 builds only
@@ -298,6 +302,17 @@ def feed_of(features: frozenset[str]) -> str:
     if "HAS_TOOLCHANGER" in features:
         return "xl"
     return "direct"
+
+
+def high_flow_of(bits: int, tools: int) -> bool | str:
+    """Return what a build's default `nozzle_is_high_flow` bitset gives its tools, as the
+    simulator's one flag for every tool: True when every tool's bit is set, False when none
+    is, and the high-flow tools' numbers, which the flag can't hold, when only some are."""
+    every = (1 << tools) - 1
+    set_ = bits & every
+    if set_ in (0, every):
+        return set_ == every
+    return "tools " + ", ".join(str(i) for i in range(tools) if set_ >> i & 1)
 
 
 def macros(build: str, features: Mapping[str, frozenset[str]]) -> read.Macros:
@@ -379,6 +394,7 @@ def load(source: Source) -> Firmware:
             panic_purge=panic,
             auto_retract=retract,
             unload_purge_mm=read.unload_purge(text(read.PAUSE_FILE), values),
+            high_flow_nozzles=read.high_flow_nozzles(text(read.DEFAULTS_FILE), values),
             feature_names=read.feature_names(gcode_info, values),
             extruders=extruders,
             mmu=mmu,
@@ -688,6 +704,8 @@ def _compare_sim_models(
         differ(table, code, None, "power_panic", panic, model.power_panic)
         humans = "HAS_HUMAN_INTERACTIONS" in build.features
         differ(table, code, None, "human_interactions", humans, model.human_interactions)
+        high_flow = high_flow_of(build.high_flow_nozzles, build.tools)
+        differ(table, code, None, "high_flow", high_flow, model.high_flow)
         # Whether vent control is automatic or manual by default isn't a build flag: a
         # `WATCHED` row guards each build's variant table.
         vents = "HAS_CHAMBER_VENTS" in build.features

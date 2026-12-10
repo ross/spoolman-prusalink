@@ -559,6 +559,38 @@ public:
 };
 """
 
+# defaults.hpp, trimmed. The `#ifdef` stands for the file's others, which the reader
+# leaves alone.
+DEFAULTS_HPP = """\
+#pragma once
+
+namespace config_store_ns::defaults {
+#ifdef DEFAULT_Z_MAX_POS
+    inline constexpr float z_max_pos { DEFAULT_Z_MAX_POS };
+#endif
+
+    inline constexpr uint8_t nozzle_is_hardened {
+#if HAS_INDX()
+        0xFF, // Bitset -> all tools
+#elif PRINTER_IS_PRUSA_iX()
+        1 << 0, // Bitset -> first and only nozzle
+#else
+        0,
+#endif
+    };
+
+    inline constexpr uint8_t nozzle_is_high_flow {
+#if HAS_INDX()
+        0xFF, // Bitset -> all tools
+#elif PRINTER_IS_PRUSA_COREONE() || PRINTER_IS_PRUSA_COREONEL() || PRINTER_IS_PRUSA_iX()
+        1 << 0, // Bitset -> first and only nozzle
+#else
+        0,
+#endif
+    };
+} // namespace config_store_ns::defaults
+"""
+
 # The configuration excerpts. A backslash at the end of a line here only wraps a long
 # firmware line; one the firmware has is written `\\`.
 
@@ -7227,6 +7259,7 @@ FILES = {
     read.FILAMENT_FILE: FILAMENT_HPP,
     read.ALIASES_FILE: DATA_UTILS_CPP,
     read.TRACKER_FILE: TRACKER_HPP,
+    read.DEFAULTS_FILE: DEFAULTS_HPP,
     read.CONFIGURATION_FILE: CONFIGURATION_H,
     read.ADVANCED_FILE: CONFIGURATION_ADV_H,
     read.RAMMING_CMAKE_FILE: RAMMING_CMAKE,
