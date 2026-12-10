@@ -743,5 +743,4 @@ does and how often it happens, as the old live-check ranks had it:
    load, the autoload, since the same day (see Disagreements). In the simulator:
    Move E's scaling (F11) isn't modeled; the integration station
    keeps `vents_seconds` at 0, so the bridge's suites never see the vent
-   move (BF30); and the F5 replay's polling checks doubled the unit suite's
-   time, mostly in `simulator/trace.py`'s comparison.
+   move (BF30).
