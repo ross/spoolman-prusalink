@@ -676,17 +676,19 @@ a live check.
    it again once the sync job has finished. `sync_delay` narrows the window
    and nothing closes it: the API doesn't show the preview. Listed under
    "Out of scope" in scenarios.md. The simulator doesn't model the preview.
-2. **F15, the vent move and the blip. Open (BF30).** A print start whose
-   vents must move reads `IDLE` with no `job` for about 13 s, after a plain
-   preview (F5, `F5-print`). The bridge's idle wait (`sync_delay`) and its
-   re-check before the upload both see `IDLE`, so a due write is uploaded,
-   gets 201 and is dropped, and the one-cycle blip of a start with no move
-   drops it the same way. The bridge then expects the job by name (W6) and
-   never sees it. W5's "didn't take" catches it after the attempts are
-   spent. After a preview question the move reads `ATTENTION`, and the
-   upload gets a 409. Charges aren't at risk: nothing extrudes in the
-   window. The simulator drops the upload now (`print_file`), and W5's
-   end-to-end test covers it.
+2. **F15, the vent move and the blip. Accepted (2026-12-09, BF30).** A
+   print start whose vents must move reads `IDLE` with no `job` for about
+   13 s, after a plain preview (F5, `F5-print`). The bridge's idle wait
+   (`sync_delay`) and its re-check before the upload both see `IDLE`, so a
+   due write is uploaded, gets 201 and is dropped, and the one-cycle blip
+   of a start with no move drops it the same way. The bridge then expects
+   the job by name (W6) and never sees it, and writes again after the
+   print. W5's "didn't take" flags the spool only if two jobs in a row are
+   dropped. After a preview question the move reads `ATTENTION`, which
+   isn't idle, so the bridge doesn't upload. Charges aren't at risk:
+   nothing extrudes in the window. The simulator drops the upload
+   (`print_file`). W5's end-to-end test drops two jobs in the blip, and
+   `tests/test_vents.py` covers the vent move in the unit suite.
 3. **F14.** Narrow Q2's reason in scenarios.md to the two cases above.
 4. **F12.** What the resume moves is charged to the active spool after
    the boot: by the source, the 8 mm fed back on a plain Core One L, and
@@ -704,8 +706,9 @@ does and how often it happens, as the old live-check ranks had it:
    end.
 2. **Writes**: W2 to W5, W9, W11, W12, W14, and the drop in a print
    start's blip or vent move above (BF30). Done: all eight are End to end,
-   and W5's test is the blip drop, twice. One thing those tests turned up:
-   after the bridge uploads a sync job it polls again soon, and a poll that
+   and W5's test is the blip drop, twice. The vent move's drop is tested
+   in the unit suite only, in `tests/test_vents.py`. One thing those tests
+   turned up: after the bridge uploads a sync job it polls again soon, and a poll that
    lands in the sync job's own start blip sees `IDLE` with no job, so the
    bridge uploads a second time. The simulator answers that upload with a
    409 and the bridge waits. The firmware runs the same one-cycle
@@ -742,5 +745,5 @@ does and how often it happens, as the old live-check ranks had it:
    load, the autoload, since the same day (see Disagreements). In the simulator:
    `SimPrinter.high_flow` defaults to false, though the Core One family's firmware defaults to a high-flow
    nozzle; Move E's scaling (F11) isn't modeled; the integration station
-   keeps `vents_seconds` at 0, so the bridge's suites never see the vent
-   move (BF30).
+   keeps `vents_seconds` at 0, so the integration suite never sees the vent
+   move, and only `tests/test_vents.py` sets it (BF30).

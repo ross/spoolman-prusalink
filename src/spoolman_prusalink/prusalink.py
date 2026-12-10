@@ -6,7 +6,7 @@ from typing import NamedTuple
 
 import httpx
 
-from .errors import check, parsing, send
+from .errors import check, http_client, parsing, send
 from .models import FilamentReading, Material, ToolReading
 
 # Printer states in which a job file can start, such as the sync job.
@@ -65,6 +65,8 @@ class NoFilamentEndpoint(Exception):
 
 
 class PrusaLink:
+    """The PrusaLink client. The constructor raises `BadURL` for a URL that can't be used."""
+
     def __init__(
         self,
         url: str,
@@ -73,8 +75,8 @@ class PrusaLink:
         timeout: float = 10.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        self._client = httpx.AsyncClient(
-            base_url=url.rstrip("/"),
+        self._client = http_client(
+            url.rstrip("/"),
             headers={"X-Api-Key": api_key},
             timeout=timeout,
             transport=transport,
