@@ -154,7 +154,10 @@ With a `[[printers]]` list, `PRUSALINK_URL`, `PRUSALINK_API_KEY` and
 `SPOOLMAN_PRUSALINK_LOCATION` are an error, because there's no one printer
 for them to apply to. Each location must name exactly one tool across all
 printers, and two entries can't share a URL: the bridge refuses to start
-otherwise.
+otherwise. It also refuses to start, naming the setting, when a Spoolman or
+printer URL doesn't start with `http://` or `https://`, has no host, has a
+port above 65535, or has a host that isn't valid IDNA. A URL that passes
+can still be unreachable, which the bridge logs while it keeps polling.
 
 The name keys the printer's state in the database and appears in every
 ledger record, so keep it stable. Renaming a printer leaves the old name's
@@ -566,6 +569,13 @@ you choose a print in the printer's menus, which read as idle too.
 
 `sync_delay = 0` runs the job at the first idle poll, including one in the
 moment after a power cut, so a write due during a print can lose that print.
+
+On a printer whose chamber vents move on their own, a Core One L or a Core
+One set to automatic vent control, a print's start reads idle with no job
+for about 13 s while the vents move, unless the print's preview asked a
+question. A write that comes due then is uploaded, and the printer
+ignores it, so the write is made after the print. If the retry is ignored
+too, the spool is flagged "didn't take", as for any write that didn't take.
 
 Requirements for a write:
 
