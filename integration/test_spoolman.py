@@ -167,8 +167,8 @@ async def test_m3_deleted_active_spool_holds_usage(world: World, caplog: pytest.
     charged = HeldCharged(spool=b, mm=69, deleted_spool=a).message
     assert event_fields(records, "held_charged") == [{"spool": b, "mm": 69, "deleted_spool": a}]
     assert logged_once(caplog, logging.INFO, charged)
-    # LOADS["8.1.0"], 78.85, on top of 1069.35: 1148.2. 69 + 1148 - 1069 = 148.
-    assert w.charged(records, "B") == 148
+    # LOADS["8.1.0"], 116.85, on top of 1069.35: 1186.20. 69 + 1186 - 1069 = 186.
+    assert w.charged(records, "B") == 186
     tool = w.bridge.printers[0].tools[0]
     assert tool.active == b and tool.deleted_spool is None and tool.held_mm == 0
     assert logged_once(caplog, logging.WARNING, found)
@@ -252,8 +252,8 @@ async def test_m3_404_for_a_spool_no_longer_active_is_dropped(
     w.spoolman_faults.hook = None
     records = await w.swap_cycle(poll_every=0.3, source="tag", name=PETG[0], color=PETG[1])
     records += await w.poll()
-    # LOADS["8.1.0"], 78.85, on top of 1050.35: 1129.2.
-    assert w.charged(records, "B") == 79
+    # LOADS["8.1.0"], 116.85, on top of 1050.35: 1167.20.
+    assert w.charged(records, "B") == 117
     assert events(records, "held_charged") == []
 
 
@@ -272,19 +272,19 @@ async def test_m3_deleted_during_an_unconfirmed_swap(world: World):
     assert len(events(records, "swap_unconfirmed")) == 1
     records = await w.swap_cycle(poll_every=0.3, source="tag", name=PETG[0], color=PETG[1])
     records += await w.poll()
-    # LOADS["8.1.0"], 78.85, on top of 1050.35: 1129.2.
-    assert w.charged(records, "A") == 79
+    # LOADS["8.1.0"], 116.85, on top of 1050.35: 1167.20.
+    assert w.charged(records, "A") == 117
 
     # The next charge to A fails with 503 over two polls; the second doesn't get past it.
     # The 20 mm first feed the load's 55 mm retraction back into the 40 mm gap:
-    # (15 + 20) * 0.95 = 33.25 on top of 1129.2: 1162.45.
+    # (15 + 20) * 0.95 = 33.25 on top of 1167.20: 1200.45.
     faults.answer("PUT", use_path(a), 503, times=None)
     w.printer.extrude(0, 20)
     await w.poll()
     await w.poll()
     assert [r.use_length for r in w.bridge.state.outbox] == [33.0]
     tool = w.bridge.printers[0].tools[0]
-    assert tool.swap is not None and tool.swap.mm == 79 + 33
+    assert tool.swap is not None and tool.swap.mm == 117 + 33
 
     # A is deleted: the queued charge 404s, and the swap's usage is held, the queued
     # part once.
@@ -295,7 +295,7 @@ async def test_m3_deleted_during_an_unconfirmed_swap(world: World):
     assert [(r["spool_id"], r["use_length"], r["failed"]) for r in held] == [(a, 33.0, "404")]
     tool = w.bridge.printers[0].tools[0]
     assert tool.active is None and tool.deleted_spool == a and tool.swap is None
-    assert tool.held_mm == 79 + 33
+    assert tool.held_mm == 117 + 33
 
 
 async def test_m3_staged_spool_takes_held_usage_at_print_start(
@@ -426,8 +426,8 @@ async def test_m3a_archived_active_spool(world: World, caplog: pytest.LogCapture
     assert charges(records) == []
     await w.move("B", w.tool_location)
     records = await w.poll()
-    # LOADS["8.1.0"], 78.85, on top of 1050.35: 1129.2.
-    assert w.charged(records, "B") == 79
+    # LOADS["8.1.0"], 116.85, on top of 1050.35: 1167.20.
+    assert w.charged(records, "B") == 117
     assert w.charged(w.since(mark), "A") == 50
     assert logged_once(caplog, logging.WARNING, found)
 
@@ -468,8 +468,8 @@ async def test_m4_location_renamed(world: World, caplog: pytest.LogCaptureFixtur
     # A spool moved into the location (by its old name, as configured) takes the hold.
     await w.move("B", w.tool_location)
     records = await w.poll()
-    # LOADS["8.1.0"], 78.85, on top of 1040.85: 1119.7.
-    assert w.charged(records, "B") == 79
+    # LOADS["8.1.0"], 116.85, on top of 1040.85: 1157.70.
+    assert w.charged(records, "B") == 117
     assert w.charged(w.since(mark), "A") == 40
     assert await w.spoolman.location(a) == renamed
 

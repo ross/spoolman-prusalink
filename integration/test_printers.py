@@ -107,8 +107,8 @@ async def test_x1_spoolman_first_across_printers(world: World, b_first: bool):
     assert charged(printer_of(records, IT), a) == 31
     # 30 * 0.95 = 28.5, then the unload's ram, 21.85: 2050.35.
     assert charged(printer_of(records, B), e) == 50
-    # LOADS["8.1.0"], 78.85, on top of 2050.35: 2129.2.
-    assert charged(printer_of(records, B), a) == 79
+    # LOADS["8.1.0"], 116.85, on top of 2050.35: 2167.20.
+    assert charged(printer_of(records, B), a) == 117
     assert await w.spoolman.location(e) is None  # b evicted E.
     assert await w.spoolman.location(a) == b.location
 
@@ -118,10 +118,10 @@ async def test_x1_spoolman_first_across_printers(world: World, b_first: bool):
     records = await w.poll()
     assert charges(records) == []
     assert it.state.active is None
-    # The load, 78.85 on top of 1078.85: 1157.7. Its auto-retract left 55 mm retracted, so
+    # The load, 116.85 on top of 1078.85: 1195.70. Its auto-retract left 55 mm retracted, so
     # the 40 mm extruded first feed 55 back into the 40 mm gap: (15 + 40) * 0.95 = 52.25,
-    # 1209.95. Charged up to 1078.
-    assert it.state.extruded - it.state.charged == 131
+    # 1247.95. Charged up to 1078.
+    assert it.state.extruded - it.state.charged == 169
 
 
 async def test_x2_filament_first_across_printers(world: World):
@@ -147,8 +147,8 @@ async def test_x2_filament_first_across_printers(world: World):
     ]
     assert charged(records, a) == 50  # The unload rams 21.85 more: 1050.35.
     # b keeps charging its assigned spool: 19, the unload's ram 21.85 (2040.85), and
-    # LOADS["8.1.0"], 78.85: 2119.7.
-    assert charged(records, e) == 119
+    # LOADS["8.1.0"], 116.85: 2157.70.
+    assert charged(records, e) == 157
     unconfirmed = "filament was unloaded with no Spoolman change"
     assert f"{it.location}: {unconfirmed}" in (await w.flag("A") or "")
     assert f"{b.location}: {unconfirmed}" in (await w.flag("E") or "")
@@ -161,11 +161,11 @@ async def test_x2_filament_first_across_printers(world: World):
     records = await w.poll()
     assert kinds(records) == [(IT, "swap_unassigned"), (B, "swap_confirmed")]
     assert b.state.active == a and b.state.swap is None
-    # The usage since b's unload at 2040, the load, moves from E to A: 2119 - 2040 = 79.
+    # The usage since b's unload at 2040, the load, moves from E to A: 2157 - 2040 = 117.
     # The 100 mm first feed the load's 55 mm retraction back into the 40 mm gap:
-    # (15 + 100) * 0.95 = 109.25, 2228.95. 2228 - 2040 = 188.
-    assert charged(records, e) == -79
-    assert charged(records, a) == 188
+    # (15 + 100) * 0.95 = 109.25, 2266.95. 2266 - 2040 = 226.
+    assert charged(records, e) == -117
+    assert charged(records, a) == 226
     assert await w.flag("E") is None
     # S3 on it: the swap stays open while LA is empty, and A carries that flag in b.
     assert it.state.active is None and it.state.swap is not None
@@ -184,9 +184,9 @@ async def test_x2_filament_first_across_printers(world: World):
     records = await w.poll()
     assert kinds(records) == [(IT, "swap_confirmed")]
     assert it.state.active == c and it.state.swap is None
-    # The load, 78.85 on top of 1050.35: 1129.2. The 60 mm first feed its 55 mm retraction
-    # back: (15 + 60) * 0.95 = 71.25, 1200.45. Held since the unload at 1050: 150.
-    assert charged(records, c) == 150
+    # The load, 116.85 on top of 1050.35: 1167.20. The 60 mm first feed its 55 mm retraction
+    # back: (15 + 60) * 0.95 = 71.25, 1238.45. Held since the unload at 1050: 188.
+    assert charged(records, c) == 188
     assert await w.flag("A") is None
 
 
@@ -241,8 +241,8 @@ async def test_x4_evicted_spool_moves_to_the_other_printer(world: World):
     await w.move("A", b.location)
     records = await w.poll()
     assert kinds(records) == [(IT, "unload"), (IT, "swap_committed"), (B, "swap_staged")]
-    # 19, then the unload rams 21.85: 1040.85. LOADS["8.1.0"], 78.85, on top: 1119.7.
-    assert charged(records, a) == 40 and charged(records, c) == 79
+    # 19, then the unload rams 21.85: 1040.85. LOADS["8.1.0"], 116.85, on top: 1157.70.
+    assert charged(records, a) == 40 and charged(records, c) == 117
     # The eviction found A already out of LA, so it left it alone and cleared.
     assert await w.spoolman.location(a) == b.location
     assert it.state.evict == ()
@@ -254,8 +254,8 @@ async def test_x4_evicted_spool_moves_to_the_other_printer(world: World):
     records = await w.poll()
     assert kinds(records) == [(B, "unload"), (B, "swap_committed")]
     assert b.state.active == a
-    # 14.25, then the unload rams 21.85: 2036.1. LOADS["8.1.0"], 78.85, on top: 2114.95.
-    assert charged(records, e) == 36 and charged(records, a) == 78
+    # 14.25, then the unload rams 21.85: 2036.1. LOADS["8.1.0"], 116.85, on top: 2152.95.
+    assert charged(records, e) == 36 and charged(records, a) == 116
     assert await w.spoolman.location(a) == b.location
     assert await w.spoolman.location(e) is None
     assert await w.flag("A") is None
@@ -381,8 +381,8 @@ async def test_x6_one_spool_active_in_two_tools(world: World, caplog: pytest.Log
     await settle(w)
 
     # Both printers charge A. it rebooted with no gap: 10 * 0.95 = 9.5. b's unload rammed
-    # 21.85 (2021.85) and its load counted 78.85 (2100.7); the 20 mm first feed the load's
-    # 55 mm retraction back into the 40 mm gap: (15 + 20) * 0.95 = 33.25, 2133.95.
+    # 21.85 (2021.85) and its load counted 116.85 (2138.70); the 20 mm first feed the load's
+    # 55 mm retraction back into the 40 mm gap: (15 + 20) * 0.95 = 33.25, 2171.95.
     it.extrude(10)
     b.extrude(20)
     records = await w.poll()
@@ -817,8 +817,8 @@ async def test_x14_printer_renamed(world: World, caplog: pytest.LogCaptureFixtur
     assert [(r["printer"], r["spool_id"], r["failed"], r.get("held")) for r in failed] == [
         (IT, c, "404", None)
     ]
-    # 19, the unload's ram 21.85 (1040.85), then LOADS["8.1.0"], 78.85: 1119.7.
-    assert logged(caplog, logging.ERROR, f"Spoolman rejected a +79 mm charge to spool {c}")
+    # 19, the unload's ram 21.85 (1040.85), then LOADS["8.1.0"], 116.85: 1157.70.
+    assert logged(caplog, logging.ERROR, f"Spoolman rejected a +117 mm charge to spool {c}")
     # The old name's eviction never runs, and its state stays in the database.
     assert await w.spoolman.location(a) == it.location
     saved = read_state(w.cfg.db_file).printers

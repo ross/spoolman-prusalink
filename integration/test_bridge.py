@@ -155,8 +155,8 @@ async def test_b5_fields_registered_on_a_fresh_spoolman(
     await w.poll()
     await w.swap_cycle(source="preset", name=PETG[0])
     records = await w.poll()
-    # LOADS["8.1.0"], 78.85, on top of 1050.35: 1129.20, so 1129 - 1050 = 79.
-    assert w.charged(records, "B") == 79
+    # LOADS["8.1.0"], 116.85, on top of 1050.35: 1167.20, so 1167 - 1050 = 117.
+    assert w.charged(records, "B") == 117
     w.advance(1.5)
     fields = await w.spoolman.fields_by_key()
     assert fields[keys["uuid"]] == "text"
@@ -202,11 +202,11 @@ async def test_b5_field_with_the_wrong_type(world: World, caplog: pytest.LogCapt
     for _ in range(3):
         w.printer.extrude(0, 10)
         await w.poll()
-    # 30 * 0.95 = 28.5, the unload's 23 mm ram, the 78.85 load and the 30 mm extruded,
+    # 30 * 0.95 = 28.5, the unload's 23 mm ram, the 116.85 load and the 30 mm extruded,
     # after the first extrude feeds back the load's 55 mm retraction, 15 past the gap (the
     # write's sync job skips its auto-retract, already retracted):
-    # 28.5 + 23 * 0.95 + 78.85 + (15 + 30) * 0.95 = 171.95.
-    assert w.charged(w.since(0), "A") == w.counter - 1000 == 171
+    # 28.5 + 23 * 0.95 + 116.85 + (15 + 30) * 0.95 = 209.95.
+    assert w.charged(w.since(0), "A") == w.counter - 1000 == 209
     assert await w.used("A") > 0
 
     # The bridge would flag A, but leaves the field alone, and says so once.

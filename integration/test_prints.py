@@ -177,8 +177,8 @@ async def test_p8_cancelled_during_preheat_is_not_a_print_start(
     assert len(events(records, "swap_unconfirmed")) == 1
     await w.swap_cycle(source="tag", name=PETG[0], color=PETG[1])
     records = await w.poll()
-    # LOADS["8.1.0"], 78.85, on top of 1050.35: 1129.20, so 1129 - 1050 = 79.
-    assert w.charged(records, "A") == 79
+    # LOADS["8.1.0"], 116.85, on top of 1050.35: 1167.20, so 1167 - 1050 = 117.
+    assert w.charged(records, "A") == 117
     # A is still active and the printer shows B's tag, so that poll wrote A back.
     await w.run_until(lambda: w.printer.job is None)
 
@@ -198,9 +198,9 @@ async def test_p8_cancelled_during_preheat_is_not_a_print_start(
     await w.move("A", w.shelf)
     await w.move("B", w.tool_location)
     records = await w.poll()
-    assert event_fields(records, "swap_confirmed") == [{"mm": 79, "from_spool": a, "to_spool": b}]
-    assert w.charged(records, "B") == 79
-    assert w.charged(records, "A") == -79
+    assert event_fields(records, "swap_confirmed") == [{"mm": 117, "from_spool": a, "to_spool": b}]
+    assert w.charged(records, "B") == 117
+    assert w.charged(records, "A") == -117
 
     w.printer.cancel()
     records = await finish(w, State.STOPPED)
@@ -382,8 +382,8 @@ async def test_p10_spoolman_changed_mid_print_is_staged(world: World):
 
     records = await w.swap_cycle(poll_every=0.3, source="tag", name=PETG[0], color=PETG[1])
     records += await w.poll()
-    # LOADS["8.1.0"], 78.85, on top of 1447.45: 1526.30, so 1526 - 1447 = 79.
-    assert w.charged(records, "B") == 79
+    # LOADS["8.1.0"], 116.85, on top of 1447.45: 1564.30, so 1564 - 1447 = 117.
+    assert w.charged(records, "B") == 117
     assert w.charged(records, "A") == 0
 
 
@@ -649,14 +649,14 @@ async def test_p6_jam_is_an_unconfirmed_swap_and_its_purge_is_charged(world: Wor
     at_jam = w.tool.extruded_at_unload
 
     # The reload after a jam purges 60 mm more than a load. Past the 40 mm gap: the 20 mm
-    # fast load and the 40 + 60 mm purge, times 0.95. The retract, prime and retract after
+    # fast load and the 80 + 60 mm purge, times 0.95. The retract, prime and retract after
     # it move only within the gap. The change ends with its reload, and the print's own
     # extrusion in the rest of the tick that ends it counts too.
     fed = w.printer.job.fed_mm
     mark = w.mark()
     await reload_after_runout(w)
     ran = w.printer.job.fed_mm - fed
-    assert w.counter - at_jam == int((120 + ran) * 0.95)
+    assert w.counter - at_jam == int((160 + ran) * 0.95)
     records = w.since(mark) + await w.poll()
     assert w.charged(records, "A") == w.counter - at_jam
 

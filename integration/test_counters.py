@@ -36,7 +36,7 @@ async def test_c1_reboot_keeps_usage_held_at_the_reboot(world: World):
     assert [e["event"] for e in events(records)][-1] == "unloaded_unassigned"
 
     # A load with no spool assigned is held, by not charging it. The unload rammed 23 from
-    # 1000: 1021.85; LOADS["8.1.0"], 78.85, on top: 1100.70, so 1100 - 1021 = 79 held.
+    # 1000: 1021.85; LOADS["8.1.0"], 116.85, on top: 1138.70, so 1138 - 1021 = 117 held.
     await w.swap_cycle(source="preset", name=ASA[0])
     records = await w.poll()
     assert charges(records) == []
@@ -47,7 +47,7 @@ async def test_c1_reboot_keeps_usage_held_at_the_reboot(world: World):
     records = await w.poll()
     reboots = events(records, "reboot")
     assert len(reboots) == 1
-    assert reboots[0]["kept_mm"] == 79
+    assert reboots[0]["kept_mm"] == 117
     assert charges(records) == []
 
     # An unload with no spool active first: the held load is reported lost, as in S6. The
@@ -55,11 +55,11 @@ async def test_c1_reboot_keeps_usage_held_at_the_reboot(world: World):
     # and counts nothing.
     await w.unload()
     records = await w.poll()
-    assert event_fields(records, "lost_unassigned") == [{"mm": 79}]
+    assert event_fields(records, "lost_unassigned") == [{"mm": 117}]
     assert charges(records) == []
 
     # Held again through another reboot, then B is assigned: B takes it, logged then. The
-    # load from 0 counts 78.85, so 78 held.
+    # load from 0 counts 116.85, so 116 held.
     await w.swap_cycle(source="preset", name=ASA[0])
     await w.poll()
     w.printer.reboot()
@@ -70,9 +70,9 @@ async def test_c1_reboot_keeps_usage_held_at_the_reboot(world: World):
     # past the gap: (15 + 10) * 0.95 = 23.75.
     w.printer.extrude(0, 10)
     records = await w.poll()
-    assert event_fields(records, "held_charged") == [{"spool": b, "mm": 78, "deleted_spool": None}]
+    assert event_fields(records, "held_charged") == [{"spool": b, "mm": 116, "deleted_spool": None}]
     assert [(r["use_length"], r["reason"]) for r in charges(records)] == [
-        (78, "held before the printer restarted"),
+        (116, "held before the printer restarted"),
         (23, "extruded"),
     ]
     assert w.charged(w.since(0), "A") == 21
@@ -364,9 +364,9 @@ async def test_c7_tool_reports_no_filament(world: World):
     await w.run_until(lambda: w.tool.process is None)
     records = await w.swap_cycle(source="tag", name="PLA", color="#73737b", uuid=w.uuids["A"])
     records += await w.poll()
-    # The held 20 and 15 mm count 33.25, the unload's 23 mm ram 21.85, then the 78.85
-    # load: 1133.95.
-    assert [(r["spool_id"], r["use_length"]) for r in charges(records)] == [(a, 133)]
+    # The held 20 and 15 mm count 33.25, the unload's 23 mm ram 21.85, then the 116.85
+    # load: 1171.95.
+    assert [(r["spool_id"], r["use_length"]) for r in charges(records)] == [(a, 171)]
     assert w.printer.state is State.IDLE
 
 

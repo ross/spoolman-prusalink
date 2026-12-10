@@ -63,12 +63,12 @@ async def test_s1_spoolman_first_swap(world: World):
     assert w.charged(records, "A") == 1069 - 1019
     assert await w.spoolman.location(w.spools["A"]) is None  # Evicted to no location.
 
-    # LOADS["8.1.0"], 78.85, on top of 1069.35: 1148.2.
+    # LOADS["8.1.0"], 116.85, on top of 1069.35: 1186.2.
     before = w.counter
     records = await w.swap_cycle(poll_every=0.3, source="tag", name=PETG[0], color=PETG[1])
     records += await w.poll()
-    assert w.counter - before == 1148 - 1069
-    assert w.charged(records, "B") == 1148 - 1069
+    assert w.counter - before == 1186 - 1069
+    assert w.charged(records, "B") == 1186 - 1069
     assert w.charged(records, "A") == 0
     assert await w.used("B") > 0
 
@@ -92,8 +92,8 @@ async def test_s1_matching_tag_writes_nothing(world: World):
     records += await w.poll()
     w.advance(2.0)
     records += await w.poll()
-    # The unload rams 23, 21.85: 1021.85; LOADS["8.1.0"], 78.85, on top: 1100.7.
-    assert w.charged(records, "B") == 1100 - 1021
+    # The unload rams 23, 21.85: 1021.85; LOADS["8.1.0"], 116.85, on top: 1138.7.
+    assert w.charged(records, "B") == 1138 - 1021
     assert w.requests("PUT") == []
     assert w.material() == (PETG[0], PETG[1], uuid_b)
 
@@ -116,8 +116,8 @@ async def test_s1_tag_with_other_values_is_left_alone(world: World):
     for _ in range(3):
         records += await w.poll()
         w.advance(2.0)
-    # The unload rams 23, 21.85: 1021.85; LOADS["8.1.0"], 78.85, on top: 1100.7.
-    assert w.charged(records, "B") == 1100 - 1021
+    # The unload rams 23, 21.85: 1021.85; LOADS["8.1.0"], 116.85, on top: 1138.7.
+    assert w.charged(records, "B") == 1138 - 1021
     assert w.requests("PUT") == []
     assert w.material() == (ASA[0], ASA[1], tag)
     assert w.printer.tools[0].material.temperatures() == temperatures
@@ -164,8 +164,8 @@ async def test_s1_tag_uuid_is_adopted(world: World):
     records += await w.poll()
     w.advance(2.0)
     records += await w.poll()
-    # The unload rams 23, 21.85: 1021.85; LOADS["8.1.0"], 78.85, on top: 1100.7.
-    assert w.charged(records, "B") == 1100 - 1021
+    # The unload rams 23, 21.85: 1021.85; LOADS["8.1.0"], 116.85, on top: 1138.7.
+    assert w.charged(records, "B") == 1138 - 1021
     assert await w.spoolman.extra(b, UUID_FIELD) == tag
     assert w.requests("PUT") == []
     assert w.material() == (PETG[0], PETG[1], tag)
@@ -271,8 +271,8 @@ async def test_s17_tag_of_an_archived_spool_is_refused(
         poll_every=0.3, source="tag", name=PETG[0], color=PETG[1], uuid=tag
     )
     records += await w.poll()
-    # The unload rams 23, 21.85: 1021.85; LOADS["8.1.0"], 78.85, on top: 1100.7.
-    assert w.charged(records, "B") == 1100 - 1021
+    # The unload rams 23, 21.85: 1021.85; LOADS["8.1.0"], 116.85, on top: 1138.7.
+    assert w.charged(records, "B") == 1138 - 1021
     refused = TagArchived(tag, c).message
     assert logged_once(caplog, logging.WARNING, f"[{w.tool_location}] {refused}")
     assert len(archived_reads) == 1
@@ -320,8 +320,8 @@ async def test_s2_filament_first_swap(world: World):
 
     records = await w.swap_cycle(poll_every=0.3, source="tag", name=PETG[0], color=PETG[1])
     records += await w.poll()
-    # LOADS["8.1.0"], 78.85, on top of 1050.35: 1129.2.
-    assert w.charged(records, "B") == 1129 - 1050
+    # LOADS["8.1.0"], 116.85, on top of 1050.35: 1167.2.
+    assert w.charged(records, "B") == 1167 - 1050
     assert w.charged(records, "A") == 0
 
 
@@ -347,13 +347,13 @@ async def test_s14_several_swaps_between_polls(world: World):
         {"from_spool": w.spools["A"], "to_spool": w.spools["C"]}
     ]
     # Everything up to the second unload, B's load included, is A's: 30 * 0.95 = 28.5, the
-    # first unload's ram, 21.85, to 1050.35, and LOADS["8.1.0"], 78.85, to 1129.2. The load left
+    # first unload's ram, 21.85, to 1050.35, and LOADS["8.1.0"], 116.85, to 1167.2. The load left
     # the filament auto-retracted, so the second unload is cold and counts nothing.
-    assert w.charged(records, "A") == 1129 - 1000
+    assert w.charged(records, "A") == 1167 - 1000
 
-    # C's load, 78.85 on top of 1129.2: 1208.05.
+    # C's load, 116.85 on top of 1167.2: 1284.05.
     records += await w.poll()
-    assert w.charged(records, "C") == 1208 - 1129
+    assert w.charged(records, "C") == 1284 - 1167
     assert w.charged(records, "B") == 0
     assert {r["spool_id"] for r in charges(records)} == {w.spools["A"], w.spools["C"]}
     assert await w.used("B") == 0
@@ -388,10 +388,10 @@ async def test_s5_claim_after_printing_on_the_wrong_spool(
     unloaded = w.mark()
 
     # B goes in at the printer from the menu, Spoolman is forgotten, and a print starts.
-    # LOADS["8.1.0"], 78.85, on top of 1050.35: 1129.2.
+    # LOADS["8.1.0"], 116.85, on top of 1050.35: 1167.2.
     await w.swap_cycle(source="preset", name=PETG[0])
     records = await w.poll()
-    assert w.charged(records, "A") == 1129 - 1050
+    assert w.charged(records, "A") == 1167 - 1050
     # A is still active and the printer shows B's type, so that poll wrote A back (W11).
     assert len(w.requests("PUT")) == 1
     await w.run_until(lambda: w.printer.job is None)
@@ -652,12 +652,12 @@ async def test_s3_old_spool_moved_back(world: World):
     records = await w.swap_cycle(poll_every=0.3, source="preset", name=PLA[0])
     records += await w.poll()
     await w.run_until(lambda: w.printer.job is None)  # The bridge writes A (W11).
-    # LOADS["8.1.0"], 78.85, on top of 1050.35: 1129.2.
-    assert w.charged(records, "A") == 1129 - 1050
+    # LOADS["8.1.0"], 116.85, on top of 1050.35: 1167.2.
+    assert w.charged(records, "A") == 1167 - 1050
 
     # Out and back between prints: as if A never left, the swap is still open.
     # The 10 mm feed the load's 55 mm retraction back first, 15 past the gap:
-    # (15 + 10) * 0.95 = 23.75, to 1152.95.
+    # (15 + 10) * 0.95 = 23.75, to 1190.95.
     await w.move("A", w.shelf)
     await w.poll()
     w.printer.extrude(0, 10)
@@ -666,7 +666,7 @@ async def test_s3_old_spool_moved_back(world: World):
     await w.move("A", w.tool_location)
     records = await w.poll()
     assert event_fields(records, "active_reassigned") == [{"spool": a}]
-    assert w.charged(records, "A") == 1152 - 1129
+    assert w.charged(records, "A") == 1190 - 1167
     flag = await w.flag("A")
     assert flag is not None and "unloaded with no Spoolman change" in flag
 
@@ -701,7 +701,7 @@ async def test_s3_unload_while_the_location_is_empty(
     await w.swap_cycle(poll_every=0.3, source="tag", name=PETG[0], color=PETG[1])
     records = w.since(unloaded) + await w.poll()
     on_a = w.charged(records, "A")
-    assert on_a == 1129 - 1050  # LOADS["8.1.0"], 78.85, on top of 1050.35: 1129.2.
+    assert on_a == 1167 - 1050  # LOADS["8.1.0"], 116.85, on top of 1050.35: 1167.2.
     # B was loaded from its tag, so A isn't written back over it (Q11).
     await w.run_until(lambda: w.printer.job is None)
     assert w.requests("PUT") == []
@@ -710,15 +710,15 @@ async def test_s3_unload_while_the_location_is_empty(
     await w.move("A", w.shelf)
     await w.poll()
     # The 25 mm feed the load's 55 mm retraction back first, 15 past the gap:
-    # (15 + 25) * 0.95 = 38, to 1167.2. The unload rams 23, 21.85 more: 1189.05.
+    # (15 + 25) * 0.95 = 38, to 1205.2. The unload rams 23, 21.85 more: 1227.05.
     w.printer.extrude(0, 25)
     await w.unload()
     records = await w.poll()
-    msg = LostUnassigned(mm=1189 - 1129).message
-    assert event_fields(records, "lost_unassigned") == [{"mm": 1189 - 1129}]
+    msg = LostUnassigned(mm=1227 - 1167).message
+    assert event_fields(records, "lost_unassigned") == [{"mm": 1227 - 1167}]
     assert logged_once(caplog, logging.WARNING, f"[{w.tool_location}] {msg}")
     assert events(records, "swap_confirmed") == [] and charges(records) == []
-    assert charged(w.since(unloaded), a) == 1129 - 1050  # The swap's usage stays on A.
+    assert charged(w.since(unloaded), a) == 1167 - 1050  # The swap's usage stays on A.
     assert await w.flag("A") is None
 
     # The next spool moved in takes only what came after the second unload.
@@ -726,8 +726,8 @@ async def test_s3_unload_while_the_location_is_empty(
     await w.swap_cycle(poll_every=0.3, source="tag", name=ASA[0], color=ASA[1])
     await w.move("C", w.tool_location)
     records = await w.poll()
-    # LOADS["8.1.0"], 78.85, on top of 1189.05: 1267.9.
-    assert w.charged(records, "C") == w.counter - after == 1267 - 1189
+    # LOADS["8.1.0"], 116.85, on top of 1227.05: 1343.9.
+    assert w.charged(records, "C") == w.counter - after == 1343 - 1227
     assert w.charged(records, "A") == 0
 
 
@@ -753,16 +753,16 @@ async def test_s3_moved_after_the_write_back(world: World):
     await w.move("A", w.shelf)
     await w.move("B", w.tool_location)
     records = await w.poll()
-    # LOADS["8.1.0"], 78.85, on top of 1050.35: 1129.2. The load left the filament auto-retracted,
+    # LOADS["8.1.0"], 116.85, on top of 1050.35: 1167.2. The load left the filament auto-retracted,
     # so the write's sync job skips the auto-retract and counts nothing.
     assert event_fields(records, "swap_confirmed") == [
-        {"mm": 1129 - 1050, "from_spool": a, "to_spool": b}
+        {"mm": 1167 - 1050, "from_spool": a, "to_spool": b}
     ]
     assert len(w.requests("PUT")) == 2  # Written in the poll that confirms the swap.
     await w.run_until(lambda: w.printer.job is None)
     name, color, uuid = w.material()
     assert (name, color) == PETG and uuid not in (None, w.uuids["A"])
-    assert charged(w.since(unloaded), b) == 1129 - 1050
+    assert charged(w.since(unloaded), b) == 1167 - 1050
     assert charged(w.since(unloaded), a) == 0
 
 
@@ -816,14 +816,14 @@ async def test_s6_unload_with_nothing_assigned(world: World, caplog: pytest.LogC
     await w.unload()
     records = await w.poll()
     assert len(events(records, "unloaded_unassigned")) == 1
-    # The first unload rams 23, 21.85: 1021.85; LOADS["8.1.0"], 78.85, on top: 1100.7. The load
+    # The first unload rams 23, 21.85: 1021.85; LOADS["8.1.0"], 116.85, on top: 1138.7. The load
     # left the filament auto-retracted, so the second unload is cold and counts nothing.
     await w.swap_cycle(poll_every=0.3, source="tag", name=PETG[0], color=PETG[1])
     await w.poll()
     await w.unload()
     records = await w.poll()
-    msg = LostUnassigned(mm=1100 - 1021).message
-    assert event_fields(records, "lost_unassigned") == [{"mm": 1100 - 1021}]
+    msg = LostUnassigned(mm=1138 - 1021).message
+    assert event_fields(records, "lost_unassigned") == [{"mm": 1138 - 1021}]
     assert logged_once(caplog, logging.WARNING, f"[{w.tool_location}] {msg}")
     assert charges(records) == []
 
@@ -836,7 +836,7 @@ async def test_s6_unload_with_nothing_assigned(world: World, caplog: pytest.LogC
     c = w.spools["C"]
     assert event_fields(records, "assignment_changed") == [{"spool": c}]
     assert {r["spool_id"] for r in charges(records)} == {c}
-    assert w.charged(records, "C") == 1179 - 1100  # 78.85 on top of 1100.7: 1179.55.
+    assert w.charged(records, "C") == 1255 - 1138  # 116.85 on top of 1138.7: 1255.55.
     assert await w.used("B") == 0
 
 
@@ -868,8 +868,8 @@ async def test_s7_old_spool_out_new_in_then_unload(world: World):
 
     records = await w.swap_cycle(poll_every=0.3, source="tag", name=PETG[0], color=PETG[1])
     records += await w.poll()
-    # LOADS["8.1.0"], 78.85, on top of 1078.85: 1157.7.
-    assert w.charged(records, "B") == 1157 - 1078
+    # LOADS["8.1.0"], 116.85, on top of 1078.85: 1195.7.
+    assert w.charged(records, "B") == 1195 - 1078
     assert w.charged(records, "A") == 0
 
 
@@ -935,7 +935,7 @@ async def test_s10_spool_moved_out_with_no_replacement(
     await w.move("B", w.tool_location)
     records = await w.poll()
     assert event_fields(records, "assignment_changed") == [{"spool": b}]
-    assert w.charged(records, "B") == 1148 - 1069  # 78.85 on top of 1069.35: 1148.2.
+    assert w.charged(records, "B") == 1186 - 1069  # 116.85 on top of 1069.35: 1186.2.
     assert w.charged(records, "A") == 0
 
 
@@ -974,7 +974,7 @@ async def test_s12_spoolman_corrected_to_the_loaded_uuid(world: World):
     uuid_b = "0b7d4c6e-5f2a-4b8e-9c3d-2e1f0a9b8c7d"
 
     # B went in before the bridge started, so its baseline wrongly takes A. The unload rams
-    # 23, 21.85: 1021.85; LOADS["8.1.0"], 78.85, on top: 1100.7.
+    # 23, 21.85: 1021.85; LOADS["8.1.0"], 116.85, on top: 1138.7.
     await w.unload()
     await w.swap_cycle(source="tag", name=PETG[0], color=PETG[1], uuid=uuid_b)
     await baseline(w)
@@ -985,21 +985,21 @@ async def test_s12_spoolman_corrected_to_the_loaded_uuid(world: World):
     await set_extra_text(w.spoolman.client, b, UUID_FIELD, uuid_b)
     await w.move("B", w.tool_location)
     # The 20 mm feed the load's 55 mm retraction back first, 15 past the gap:
-    # (15 + 20) * 0.95 = 33.25, to 1133.95.
+    # (15 + 20) * 0.95 = 33.25, to 1171.95.
     w.printer.extrude(0, 20)
     records = await w.poll()
     assert event_fields(records, "correction") == [
         {"spool": b, "from_spool": a, "moved": None, "since": None}
     ]
     assert events(records, "swap_staged") == []
-    assert w.charged(records, "B") == 1133 - 1100
+    assert w.charged(records, "B") == 1171 - 1138
     assert w.charged(records, "A") == 0
     assert await w.spoolman.location(a) is None  # Evicted, as for a swap.
     assert await w.flag("A") is None
 
-    w.printer.extrude(0, 15)  # 14.25 more: 1148.2
+    w.printer.extrude(0, 15)  # 14.25 more: 1186.2
     records = await w.poll()
-    assert w.charged(records, "B") == 1148 - 1133
+    assert w.charged(records, "B") == 1186 - 1171
     assert w.requests("PUT") == []  # The printer already shows B.
 
 
@@ -1120,18 +1120,18 @@ async def test_k2_two_claims_in_one_tool(
     # S1 to C: C is active, charged its load and some printing.
     await w.move("C", w.tool_location)
     await w.poll()
-    # The unload rams 23, 21.85: 1021.85; LOADS["8.1.0"], 78.85, on top: 1100.7.
+    # The unload rams 23, 21.85: 1021.85; LOADS["8.1.0"], 116.85, on top: 1138.7.
     await w.unload()
     records = await w.poll()
     assert len(events(records, "swap_committed")) == 1
     await w.swap_cycle(poll_every=0.3, source="tag", name=ASA[0], color=ASA[1])
     await w.poll()
     # The 30 mm feed the load's 55 mm retraction back first, 15 past the gap:
-    # (15 + 30) * 0.95 = 42.75, to 1143.45.
+    # (15 + 30) * 0.95 = 42.75, to 1181.45.
     w.printer.extrude(0, 30)
     records = await w.poll()
-    assert w.charged(records, "C") == 1143 - 1100
-    loaded = 1143 - 1021  # Since the unload.
+    assert w.charged(records, "C") == 1181 - 1138
+    loaded = 1181 - 1021  # Since the unload.
 
     # B goes into the location too, so it's staged. One of the two is used in Spoolman
     # after C's last charge, then both boxes are ticked before the next poll.
@@ -1180,7 +1180,7 @@ async def test_k2_two_claims_in_one_tool(
     # Later polls see both boxes clear: nothing else moves, and nothing is logged again.
     await w.run_until(lambda: w.printer.job is None)
     # The tag isn't written over (Q11), so no sync job rams. The 30 mm fed the
-    # retraction back already: 9.5 more: 1152.95.
+    # retraction back already: 9.5 more: 1190.95.
     w.printer.extrude(0, 10)
     await w.poll()
     await w.poll()
@@ -1188,10 +1188,10 @@ async def test_k2_two_claims_in_one_tool(
     assert len(events(records, "claimed" if newer == "staged" else "claim_confirmed")) == 1
     assert w.bridge.printers[0].tools[0].active == winner
     if newer == "staged":
-        assert w.charged(records, "B") == loaded + 1152 - 1143
+        assert w.charged(records, "B") == loaded + 1190 - 1181
         assert w.charged(records, "C") == -loaded
     else:
-        assert w.charged(records, "C") == 1152 - 1143
+        assert w.charged(records, "C") == 1190 - 1181
         assert w.charged(records, "B") == 0
     assert w.bridge.state.claimed == []
     assert logged_once(caplog, logging.WARNING, "several spools claimed at once")

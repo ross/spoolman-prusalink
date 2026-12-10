@@ -130,9 +130,9 @@ async def test_s1_tag_uuid_is_not_adopted_without_uuids(world: World):
     tag = str(uuid.uuid4())
     seen = record_patches(w)
     records = await load_tag(w, tag)
-    # The unload rams 23 from 1000: 1021.85. LOADS["8.1.0"], 78.85, on top: 1100.70, so
-    # 1100 - 1021 = 79.
-    assert w.charged(records, "B") == 79
+    # The unload rams 23 from 1000: 1021.85. LOADS["8.1.0"], 116.85, on top: 1138.70, so
+    # 1138 - 1021 = 117.
+    assert w.charged(records, "B") == 117
     assert await w.spoolman.extra(b, UUID_FIELD) is None
     assert wrote(seen, UUID_FIELD) == []
     assert w.requests("PUT") == []
