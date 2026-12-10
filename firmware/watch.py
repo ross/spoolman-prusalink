@@ -49,6 +49,7 @@ class Watched:
 # The upstream commit most fingerprints were read at.
 UPSTREAM_7D8BF685 = "7d8bf6858b363c453c0617bceab5e66997d8fc25"
 UPSTREAM_B1043D68 = "b1043d68be188ad27ea72a14e160140e30e589f0"
+UPSTREAM_7D9A6F1E = "7d9a6f1e13e723d64ddd2cb475d33060731418a8"
 
 # The regions the copies come from. Each row's commit is the one its region was last read
 # at, not the last one checked: a region whose text is the same at a newer commit stays as
@@ -488,6 +489,17 @@ WATCHED = (
         " first tool change uncounted (Mmu.prime in simulator/feed.py)",
         "ecec270c18660d34",
         UPSTREAM_7D8BF685,
+    ),
+    # Move E: with a tool picked, the menu scales E by calibrated over stored steps per mm,
+    # so the tracker counts the mm dialed; with none picked, it sends no E.
+    Watched(
+        "the Move E scaling",
+        "src/gui/screen_menu_move.cpp",
+        "function",
+        "ScreenMenuMove::plan_moves",
+        "SimPrinter._dialed, extrude and retract in simulator/model.py",
+        "84b136b99b31523d",
+        UPSTREAM_7D9A6F1E,
     ),
     # The menu switch, `M709 S1` and `S0`.
     Watched(

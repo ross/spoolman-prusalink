@@ -5728,6 +5728,39 @@ void PrusaToolChanger::persist_last_picked_tool(std::variant<PhysicalToolIndex, 
 }
 """  # noqa: E501 (verbatim firmware lines)
 
+# Move E: the menu scales E by calibrated over stored steps per mm.
+SCREEN_MENU_MOVE_CPP = """\
+void ScreenMenuMove::plan_moves() {
+    const xyze_float_t target_pos { {
+        Item<MI_AXIS_X>().value(),
+        Item<MI_AXIS_Y>().value(),
+        Item<MI_AXIS_Z>().value(),
+        Item<MI_AXIS_E>().value() + e_axis_offset,
+    } };
+
+    if (queued_pos == target_pos) {
+        return;
+    }
+
+    ArrayStringBuilder<MARLIN_MAX_REQUEST> gcode;
+    gcode.append_printf("G123 X%f Y%f Z%f",
+        (double)target_pos.x,
+        (double)target_pos.y,
+        (double)target_pos.z);
+    if (PhysicalToolIndex::currently_selected_opt().has_value()) {
+        // The user enters millimeters of filament; the default steps/mm feed less than commanded, compensate here.
+        // Only here - G-codes and firmware moves stay uncompensated for compatibility with existing G-codes.
+        const float e_gcode = target_pos.e * CALIBRATED_AXIS_STEPS_PER_UNIT_E0 / get_steps_per_unit_e();
+        gcode.append_printf(" E%f", (double)e_gcode);
+    }
+    if (marlin_client::gcode_try(gcode.str()) != marlin_client::GcodeTryResult::Submitted) {
+        return;
+    }
+
+    queued_pos = target_pos;
+}
+"""  # noqa: E501 (verbatim firmware lines)
+
 # The type a filament change reloads when it's given none.
 FILAMENT_TOOLS_CPP = """\
 FilamentType FilamentType::for_tool_heuristic(std::variant<VirtualToolIndex, NoTool> tool) {
@@ -7451,6 +7484,7 @@ FILES = {
     "lib/Marlin/Marlin/src/module/prusa/toolchanger_indx.cpp": TOOLCHANGER_INDX_CPP,
     "src/common/filament_tools.cpp": FILAMENT_TOOLS_CPP,
     "src/common/print_utils.cpp": PRINT_UTILS_CPP,
+    "src/gui/screen_menu_move.cpp": SCREEN_MENU_MOVE_CPP,
     "src/marlin_stubs/pause/M701_2.cpp": M701_2_CPP,
     "src/common/filament.cpp": FILAMENT_CPP,
     "src/marlin_stubs/M865.cpp": M865_CPP,
