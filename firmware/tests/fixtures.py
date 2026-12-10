@@ -2024,7 +2024,7 @@ without heating up the nozzle)
 } // namespace buddy
 """
 
-# Three pieces of the file, the last cut out of the middle of a switch.
+# Pieces of the file, one cut out of the middle of a switch.
 PAUSE_CPP = """\
 void Pause::unload_wait_temp_process([[maybe_unused]] Response response) {
     if (!ensureSafeTemperatureNotifyProgress()) {
@@ -2277,7 +2277,153 @@ void Pause::assist_insertion_process([[maybe_unused]] Response response) {
     mapi::extruder_schedule_turning(
         standard_feedrates::extruder(standard_feedrates::Extruder::filament_slow_load, filament::get_type_to_load()), 0.1f);
 }
+
+[[nodiscard]] Pause::StopConditions Pause::do_e_move_notify_progress(const float &length, const feedRate_t &fr_mm_s, StopConditions check_for) {
+#if HAS_AUTO_RETRACT()
+    if (length > 0) {
+        // Deretract before spinning up the progress notifier
+        // It would be tracking the deretract moves, causing erratic progress jumps as the auto_retract resets the E position to the original one at the end
+        auto_retract().maybe_deretract_to_nozzle();
+
+        // Make sure marlin_vars().native_pos is up to date
+        idle(false);
+    }
+#endif
+
+    PauseFsmNotifier N(*this, current_position.e, current_position.e + length, marlin_vars().native_pos[MARLIN_VAR_INDEX_E]);
+
+    mapi::extruder_move(length, fr_mm_s);
+
+    return wait_for_motion_finish_stoppable(check_for);
+}
+
+bool Pause::standard_purge_sequence() {
+    const auto purge_result = do_e_move_notify_progress_hotextrude(
+        settings.purge_length(), standard_feedrates::extruder(standard_feedrates::Extruder::advanced_pause_purge, filament::get_type_to_load()), StopConditions::All);
+
+    if (purge_result == StopConditions::SideFilamentSensorRunout) {
+        set(LoadState::runout_during_load);
+        return false;
+    }
+    // If the user stopped the purge, we need to stop the extruder move
+    if (purge_result == StopConditions::UserStopped) {
+        planner.quick_stop_and_resume();
+    }
+    // Skip retraction if Failed
+    if (purge_result != StopConditions::Failed) {
+        std::ignore = do_e_move_notify_progress_hotextrude(
+            -STANDARD_RETRACT_LENGTH, standard_feedrates::extruder(standard_feedrates::Extruder::retract, filament::get_type_to_load()), StopConditions::UserStopped);
+    }
+
+    return true;
+}
+
+void Pause::load_finalize_process(Response) {
+#if HAS_AUTO_RETRACT()
+    // Only retract from nozzle outside printing
+    if (!marlin_server::is_printing()) {
+        // Needed for progress mapper
+        // The process() of the state should never get called though, because end of this function switches to _finished
+        set(LoadState::auto_retract);
+
+        if (!ensureSafeTemperatureNotifyProgress()) {
+            return;
+        }
+
+        setPhase(PhasesLoadUnload::AutoRetracting);
+        const auto vt = stdext::get_optional<VirtualToolIndex>(VirtualToolIndex::currently_selected());
+        PauseFsmDurationNotifier progress_notifier(*this, vt ? standard_ramming_sequence(StandardRammingSequence::auto_retract, *vt).duration_estimate_ms() : 0);
+        auto_retract().maybe_retract_from_nozzle();
+
+        // Set the state back, just in case
+        set(LoadState::load_finalize);
+    }
+#else
+    if constexpr (false) {
+    }
+#endif
+    // Otherwise prime the nozzle
+    else if (load_type == LoadType::filament_change || load_type == LoadType::filament_stuck) {
+        if (!ensureSafeTemperatureNotifyProgress()) {
+            return;
+        }
+
+        // Feed a little bit of filament to stabilize pressure in nozzle
+
+        const auto filament = filament::get_type_to_load();
+
+        // Last poop after user clicked color - yes
+        plan_e_move(PARK_PAUSE_PRIME_LENGTH, standard_feedrates::extruder(standard_feedrates::Extruder::pause_prime, filament));
+
+        // Retract again, it will be unretracted at the end of unpark
+        if (settings.retract) {
+            plan_e_move(settings.retract, standard_feedrates::extruder(standard_feedrates::Extruder::retract, filament));
+        }
+
+        planner.synchronize();
+        delay(500);
+    }
+
+#if HAS_NOZZLE_CLEANER()
+    {
+        if (!ensureSafeTemperatureNotifyProgress()) {
+            return;
+        }
+
+        // We cant use the regual load_and_execute cause we need to handle user_stop also
+        nozzle_cleaner::load_sequence(nozzle_cleaner::Sequence::clean);
+        setPhase(PhasesLoadUnload::LoadNozzleCleaning);
+        while (!nozzle_cleaner::execute()) {
+            if (planner.draining() || check_user_stop(getResponse())) {
+                set(LoadState::stop);
+                break;
+            }
+            idle(true);
+        }
+
+        if (!marlin_server::is_printing()) {
+            // If not printing, park on the nozzle cleaner planchette
+            mapi::park(mapi::get_parking_position(mapi::ParkPosition::park).without_z_move());
+        }
+    }
+#endif
+
+#if HAS_ANFC()
+    buddy::openprinttag::filament_usage_tracker().flush({
+        .tools = settings.virtual_tool(),
+        .warn_on_failure = false,
+    });
+#endif
+
+    set(LoadState::_finished);
+}
 """  # noqa: E501 (verbatim firmware lines)
+
+# A ramming sequence plans all its moves in one pass.
+RAMMING_SEQUENCE_CPP = """\
+bool RammingSequence::execute(const InterruptCallback &callback) const {
+    // Use default motion parameters for the ramming sequence
+    Temporary_Reset_Motion_Parameters mp_guard;
+
+    const auto &first_step = steps_.front();
+
+    if (first_step.e > 0) {
+        // Undo any retractions before starting the ramming, if the ramming is not a pure retract
+        mapi::fully_deretract(MMM_TO_MMS(first_step.fr_mm_min));
+    }
+
+    for (const auto &step : steps()) {
+        mapi::extruder_move(step.e, MMM_TO_MMS(step.fr_mm_min));
+
+        if (!callback()) {
+            return false;
+        }
+    }
+
+    planner.synchronize();
+    return !planner.draining();
+}
+"""
 
 PRINTER_MODEL_CPP = """\
 constexpr PrinterGCodeCompatibilityReport gcode_compatibility_report_constexpr(const PrinterModelInfo &fw_printer, const PrinterModelInfo &gcode_printer) {
@@ -7436,6 +7582,7 @@ FILES = {
     read.CLEANER_FILE: NOZZLE_CLEANER_CPP,
     read.AUTO_RETRACT_FILE: AUTO_RETRACT_HPP,
     read.PAUSE_FILE: PAUSE_CPP,
+    "src/feature/ramming/ramming_sequence.cpp": RAMMING_SEQUENCE_CPP,
     "src/common/power_panic.cpp": POWER_PANIC_CPP,
     "src/common/printer_model.cpp": PRINTER_MODEL_CPP,
     "src/feature/compatibility_checks/gcode_compatibility.cpp": GCODE_COMPATIBILITY_CPP,
