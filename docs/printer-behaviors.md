@@ -743,5 +743,4 @@ does and how often it happens, as the old live-check ranks had it:
    `SimPrinter.high_flow` defaults to false, though the Core One family's firmware defaults to a high-flow
    nozzle; Move E's scaling (F11) isn't modeled; the integration station
    keeps `vents_seconds` at 0, so the bridge's suites never see the vent
-   move (BF30); and the F5 replay's polling checks doubled the unit suite's
-   time, mostly in `simulator/trace.py`'s comparison.
+   move (BF30).
