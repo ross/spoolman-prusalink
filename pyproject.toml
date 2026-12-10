@@ -21,6 +21,7 @@ dev = [
     "cbor2>=5.9",
     # tests/test_openprinttag.py compares the codec's tables with the specification's YAML.
     "pyyaml>=6",
+    "proviso>=0.4",
 ]
 # The printer simulator in simulator/, a development tool the image doesn't ship.
 sim = ["aiohttp>=3.9"]

@@ -20,8 +20,8 @@ The project is pre-release, so there's no backwards compatibility to keep.
 
 The `script/` directory follows the
 [Scripts to Rule Them All](https://github.com/github/scripts-to-rule-them-all) pattern.
-Every script runs `script/bootstrap` first, which creates the checkout's own `.venv`, so
-a fresh clone or worktree needs no setup step.
+Every script runs `script/bootstrap` first, which creates the checkout's own `.venv` from
+the pins in `requirements-dev.txt`, so a fresh clone or worktree needs no setup step.
 
 | Command | What it does |
 | --- | --- |
@@ -34,6 +34,7 @@ a fresh clone or worktree needs no setup step.
 | `script/demo` | Runs a Spoolman container, the simulator, and the bridge together. |
 | `script/server` | Runs the bridge with `./config.toml`. `script/server once` polls once and exits. |
 | `script/firmware-check` | Compares the copied firmware tables with the firmware source. |
+| `script/update-requirements` | Regenerates the pins in `requirements.txt` and `requirements-dev.txt` with proviso. Run it after you change dependencies in `pyproject.toml`. |
 | `script/tag-station scan` | Says which spool the tag on the tag station is; changes nothing. `import` and `attach SPOOL` change Spoolman. Only `write SPOOL [--overwrite]` writes the tag. `scan` needs `--spoolman-url` and `--uuid-field` too, or the script's own environment variables, as the others do. `--yes` never answers the overwrite question. |
 | `script/tag-station read-image` | Prints the tag's raw memory, and `--save FILE` saves it. `write-image FILE` writes an image to the tag. |
 | `.venv/bin/python -m integration.table --write` | Regenerates the scenario table in `integration/README.md`. |
