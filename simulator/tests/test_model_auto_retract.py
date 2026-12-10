@@ -77,9 +77,10 @@ def test_an_idle_load_on_a_nextruder_ends_auto_retracted(model):
     p.load(0, source="preset", name="PLA")
     sim.advance(100)
     # The load from gap 0 counts its feeds and the purge; the Core One L and MK4S purge
-    # ends with an 8 mm retract (gap 8) that the auto-retract feeds back first (gap 0). The
-    # Core One L's and the iX's high-flow nozzles double their 40 mm purge.
-    loads = {"8.1.0": 40 + 20 + 80, "1.4.1": 30 + 50 + 27, "4.1.0": 40 + 45 + 80}[model]
+    # ends with an 8 mm retract (gap 8) that the auto-retract feeds back first (gap 0). All
+    # three have a high-flow nozzle, which doubles the Core One L's and the iX's 40 mm purge
+    # and the MK4S's 27.
+    loads = {"8.1.0": 40 + 20 + 80, "1.4.1": 30 + 50 + 54, "4.1.0": 40 + 45 + 80}[model]
     assert retracted == [pytest.approx((loads + 23) * 0.95)]
     assert tracker(p) == (40, False, 55)
     assert p.tools[0].extruded == retracted[0]

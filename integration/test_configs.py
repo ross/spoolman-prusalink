@@ -317,22 +317,23 @@ async def test_s1_spoolman_first_swap_on_an_mk4s(world: World):
     assert event_fields(records, "swap_committed") == [{"from_spool": a, "to_spool": b}]
     assert w.charged(records, "A") == 1040 - 1019
 
-    # No tag reader, so a menu load. LOADS["1.4.1"], 85.5, on top of 1040.85: 1126.35.
+    # No tag reader, so a menu load. LOADS["1.4.1"], 111.15, on top of 1040.85: 1152.00,
+    # which the counter's float sum leaves a hair under, so it reads 1151.
     # The write's job counts nothing: the load left the filament auto-retracted.
     records = await w.swap_cycle(poll_every=0.3, source="preset", name=PETG[0])
     records += await w.poll()
     await w.run_until(lambda: w.printer.job is None)
     records += await w.poll()
-    assert w.charged(records, "B") == 1126 - 1040
+    assert w.charged(records, "B") == 1151 - 1040
     assert "M865.1" not in w.printer.files[SYNC_FILE]
     assert w.material() == (PETG[0], PETG[1], None)
     assert await w.spoolman.extra(b, UUID_FIELD) is None
 
     # The next print: the deretract's 15, 400 printed, the end's 23. 438 * 0.95 = 416.1,
-    # on top of 1126.35: 1542.45.
+    # on top of 1152.00: 1568.10.
     records = await w.start_print(print_spec())
     records += await w.finish_print()
-    assert w.charged(records, "B") == 1542 - 1126 and w.charged(records, "A") == 0
+    assert w.charged(records, "B") == 1568 - 1151 and w.charged(records, "A") == 0
     assert await w.flag("A") is None and await w.flag("B") is None
 
 

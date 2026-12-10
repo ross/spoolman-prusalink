@@ -26,10 +26,10 @@ def test_example_builds():
 
 
 def test_high_flow_reaches_the_printer(tmp_path):
-    # The MK4 defaults to a standard nozzle and the Core One L to a high-flow one.
+    # The MINI defaults to a standard nozzle and the Core One L to a high-flow one.
     text = (
-        printer("high_flow = true", model="1.4.0")
-        + printer(name="q", model="1.4.0")
+        printer("high_flow = true", model="2.1.0")
+        + printer(name="q", model="2.1.0")
         + printer(name="r")
         + printer("high_flow = false", name="s")
     )

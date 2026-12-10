@@ -320,10 +320,14 @@ class ModelInfo:
     # Whether the build has HAS_HUMAN_INTERACTIONS in `ProjectOptions.cmake`. Without it, a
     # menu unload waits for the filament sensor to clear (`pause.cpp:1280-1301`).
     human_interactions: bool = True
-    # Whether the build's nozzle defaults to high flow: `nozzle_is_high_flow` in
-    # `config_store/defaults.hpp`, which doubles a load's purge (`pause_settings.cpp`). INDX
-    # sets every tool's bit and the Core One builds and the iX the one nozzle's; the
-    # simulator keeps one flag for all tools. The XLS is the exception: its build sets it.
+    # Whether a factory-fresh printer of the model has a high-flow nozzle, which doubles a
+    # load's purge (`pause_settings.cpp`). `nozzle_is_high_flow` in
+    # `config_store/defaults.hpp` gives the iX and the Core One builds one, and INDX one on
+    # every tool. The first run after assembly or a factory reset then sets one on the MK4
+    # build (`CurrentStore::perform_config_check` in `store_definition.cpp`), and on the XL
+    # build picks the XLS, whose variant has one on every tool, until the type detection
+    # or the user picks the XL (`change_extended_printer_type`). The simulator keeps one
+    # flag for every tool; `script/firmware-check` compares it per model.
     high_flow: bool = False
     # How the build works its chamber vents, or None for a build without HAS_CHAMBER_VENTS
     # in `ProjectOptions.cmake`. Vent control is a menu setting. This is the base variant's
@@ -426,6 +430,7 @@ MODELS = _models(
         MK4_EXTRUDER,
         LOAD_CELL_PRESETS,
         mmu=True,
+        high_flow=True,
         group="mk4",
         checks=MK4_CHECKS,
         mmu_slicer=MK4S_MMU_SLICER,
@@ -436,6 +441,7 @@ MODELS = _models(
         MK4_EXTRUDER,
         LOAD_CELL_PRESETS,
         mmu=True,
+        high_flow=True,
         group="mk4s",
         checks=MK4_CHECKS,
         mmu_slicer=MK4S_MMU_SLICER,
@@ -446,6 +452,7 @@ MODELS = _models(
         MK4_EXTRUDER,
         LOAD_CELL_PRESETS,
         mmu=True,
+        high_flow=True,
         group="mk4",
         checks=MK4_CHECKS,
         mmu_slicer=MK4S_MMU_SLICER,
@@ -456,6 +463,7 @@ MODELS = _models(
         MK4_EXTRUDER,
         LOAD_CELL_PRESETS,
         mmu=True,
+        high_flow=True,
         group="mk4s",
         checks=MK4_CHECKS,
         mmu_slicer=MK4S_MMU_SLICER,
@@ -487,9 +495,6 @@ MODELS = _models(
         XL_EXTRUDER,
         LOAD_CELL_PRESETS,
         max_tools=5,
-        # The XL build defaults to none, but sets every tool's nozzle to high flow when it
-        # detects an XLS at boot (`change_extended_printer_type` in
-        # `src/common/extended_printer_type.cpp`): EXPECTED in firmware/compare.py.
         high_flow=True,
         group="xls",
         checks=XL_CHECKS,
@@ -505,6 +510,7 @@ MODELS = _models(
         counters=False,
         power_panic=False,
         human_interactions=False,
+        high_flow=True,
         group="xl",
         checks=PLAIN_CHECKS,
         feed=Feed.XL,

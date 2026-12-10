@@ -57,9 +57,10 @@ LOADS = {
     # purge, leaving no gap; its auto-retract counts its 8 mm feed and leaves 8 mm
     # retracted. (13 + 25 + 8) * 550 / 576 = 43.92, so the counter moves by 43 or 44.
     "8.10.0": (13 + 25 + 8) * 550 / 576,
-    # MK4S: 40 mm gap; 30 slow + 50 fast, 40 past the gap; 27 purge; an 8 mm retract,
-    # which the auto-retract feeds back before its 23. (40 + 27 + 23) * 0.95 = 85.5.
-    "1.4.1": (40 + 27 + 23) * 0.95,
+    # MK4S: 40 mm gap; 30 slow + 50 fast, 40 past the gap; 54 purge, the 27 doubled by the
+    # high-flow nozzle its build's first run sets; an 8 mm retract, which the auto-retract
+    # feeds back before its 23. (40 + 54 + 23) * 0.95 = 111.15.
+    "1.4.1": (40 + 54 + 23) * 0.95,
 }
 
 PLA = ("PLA", "#73737b")

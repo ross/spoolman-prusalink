@@ -76,8 +76,9 @@ poll_idle = 3
 See [sim.example.toml](sim.example.toml), which shows every setting with its
 default. A printer has a `model` (a PrusaLink type code such as `8.1.0`), an
 `api_key`, a `firmware` mode, `checks` for the print preview, `high_flow`
-for a high-flow nozzle (left out, the model's default: on for the iX and every
-Core One build, off for the rest), `sensors` for the menu's switch of every filament
+for a high-flow nozzle (left out, a factory-fresh printer's: on for the iX,
+every Core One build, the MK4 family, the XLS and the XL dev kit, off for the
+MINI, the MK3.5 family and the XL), `sensors` for the menu's switch of every filament
 sensor, `picked_tool` for the tool picked at start, and `[[printers.tools]]`
 entries that can start loaded with a material and counters. `picked_tool`
 names an enabled tool; left out, a direct printer has tool 0 picked and a

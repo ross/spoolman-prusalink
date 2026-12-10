@@ -92,13 +92,15 @@ FAMILIES = {
         None,
         uuids=True,
     ),
-    "1.4.1": Family(  # MK4S: 30 slow, 50 fast, 27 purge, an 8 mm retract.
+    "1.4.1": Family(  # MK4S: 30 slow, 50 fast, 54 high-flow purge, an 8 mm retract.
         {
             "print 1": {1: 116},  # As on the Core One L: prints don't load.
-            # The load from gap 40: 30 slow (gap 10), 40 of the 50 fast past it, 27 purge,
-            # the auto-retract's 23: 90 * 0.95 = 85.5. 1116.85 to 1202.35.
-            "swap": {3: 86},
-            "print 2": {3: 131},  # 1202.35 + 131.1 = 1333.45
+            # The load from gap 40: 30 slow (gap 10), 40 of the 50 fast past it, the 27 mm
+            # purge doubled by the high-flow nozzle the MK4 build's first run sets, the
+            # auto-retract's 23: 117 * 0.95 = 111.15. 1116.85 to 1228.00, which the
+            # counter's float sum leaves a hair under, so it reads 1227.
+            "swap": {3: 111},
+            "print 2": {3: 132},  # 1228.00 + 131.1 = 1359.10: 1359 - 1227
             "reboot": {},
             "print 3": {3: 45},
         },
@@ -125,7 +127,8 @@ FAMILIES = {
             # 20 and T1 at 0.8, which it stores.
             "print 1": {1: 134, 2: 97},
             # The menu picks T0, 20 mm stored: fully retracted, so the unload is cold and
-            # counts nothing. Then the load as on the MK4S, 85.5: 1219.60. T0 stays picked.
+            # counts nothing. Then the MK4S's load with a standard nozzle, 85.5: 1219.60. T0
+            # stays picked.
             "swap": {3: 85},
             # T0, 55 stored: the -2 keeps them (gap 40), the prime deretracts them and
             # counts 15, then 39, 100 and 4.1575: 158.1575 * 0.95 = 150.25, 1369.85. T1,

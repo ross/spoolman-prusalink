@@ -1476,16 +1476,42 @@ def test_a_snapshot_keeps_the_checks_and_the_question():
     assert sim.to_json()["options"]["checks"] == ["ignore", "warn", "abort"]
 
 
-# `nozzle_is_high_flow` in `config_store/defaults.hpp`: INDX sets every tool, and the Core
-# One, Core One L and iX builds the one nozzle. The XL build sets every tool on an XLS.
-HIGH_FLOW = {"3.1.1", "4.1.0", "7.1.0", "7.2.0", "8.1.0", "7.10.0", "8.10.0"}
+# A factory-fresh printer's nozzle, by model, with the firmware that decides it: the default
+# in `config_store/defaults.hpp`, the first run in `CurrentStore::perform_config_check`
+# (`store_definition.cpp`), and `change_extended_printer_type` to the model's own variant
+# (`extended_printer_type.cpp`).
+DEFAULTS = "defaults.hpp"
+FIRST_RUN = "the MK4 build's first run"
+NOZZLES = {
+    "1.3.5": (False, DEFAULTS),
+    "1.3.6": (False, DEFAULTS),
+    "1.3.9": (True, FIRST_RUN),
+    "1.3.10": (True, FIRST_RUN),
+    "1.4.0": (True, FIRST_RUN),
+    "1.4.1": (True, FIRST_RUN),
+    "2.1.0": (False, DEFAULTS),
+    "3.1.0": (False, "the XL variant clears the first run's XLS"),
+    "3.1.1": (True, "the XLS variant, every tool"),
+    "5.1.0": (True, "the XL build's first run picks the XLS"),
+    "4.1.0": (True, DEFAULTS),
+    "7.1.0": (True, DEFAULTS),
+    "7.2.0": (True, DEFAULTS),
+    "8.1.0": (True, DEFAULTS),
+    "7.10.0": (True, DEFAULTS + ", every tool"),
+    "8.10.0": (True, DEFAULTS + ", every tool"),
+}
 
 
-@pytest.mark.parametrize("code", MODELS)
+def test_every_model_s_nozzle_is_listed():
+    assert NOZZLES.keys() == MODELS.keys()
+
+
+@pytest.mark.parametrize("code", NOZZLES, ids=lambda c: f"{c}: {NOZZLES[c][1]}")
 def test_a_printer_s_nozzle_defaults_to_its_model_s(code):
+    flag = NOZZLES[code][0]
     printer = SimPrinter("p", 8001, "k", MODELS[code])
-    assert printer.high_flow is (code in HIGH_FLOW) is MODELS[code].high_flow
-    assert printer.to_json()["high_flow"] is (code in HIGH_FLOW)
+    assert printer.high_flow is flag is MODELS[code].high_flow
+    assert printer.to_json()["high_flow"] is flag
 
 
 @pytest.mark.parametrize(("code", "flag"), [("8.1.0", False), ("1.4.1", True)])

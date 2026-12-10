@@ -57,10 +57,11 @@ NEXTRUDER_AUTO_RETRACT = 23
 # From a full gap: (slow + fast - gap) before the type; then the purge and the
 # auto-retract; then the gap, whether the tracker trusts it, and the stored distance.
 FULL_GAP = {
-    # MK4S: 40 mm gap; 30 slow + 50 fast = 80, 40 past the gap; 27 mm purge; the 8 mm
-    # retract (gap 8), which the auto-retract feeds back first (gap 0), then 23.
-    "1.4.1": (40 * 0.95, (27 + 23) * 0.95, 40, False, 55),
-    # XL: the MK4's numbers.
+    # MK4S: 40 mm gap; 30 slow + 50 fast = 80, 40 past the gap; the 27 mm purge doubled by
+    # the high-flow nozzle its build's first run sets; the 8 mm retract (gap 8), which the
+    # auto-retract feeds back first (gap 0), then 23.
+    "1.4.1": (40 * 0.95, (54 + 23) * 0.95, 40, False, 55),
+    # XL: the MK4's lengths, with a standard nozzle.
     "3.1.0": (40 * 0.95, (27 + 23) * 0.95, 40, False, 55),
     # Core One L: 40 slow + 20 fast = 60, 20 past the gap; the 40 mm purge doubled by its
     # high-flow nozzle; retract, then 23.
@@ -287,18 +288,19 @@ def test_a_reload_during_a_print_on_the_mk4():
     p.load(0)
     reload_ends(sim, p)
     assert p.job.phase is JobPhase.RETURN
-    # Gap 40. Slow 30: gap 10. Fast 50: 10 refill it, 40 count. Purge 27: counts. The
-    # purge's retract 8: gap 8. The prime 4: gap 4, nothing counts. The retract 8: gap 12.
-    assert p.tools[0].extruded - before == pytest.approx((40 + 27) * 0.95)
+    # Gap 40. Slow 30: gap 10. Fast 50: 10 refill it, 40 count. Purge 54, the high-flow
+    # nozzle's 27 doubled: counts. The purge's retract 8: gap 8. The prime 4: gap 4, nothing
+    # counts. The retract 8: gap 12.
+    assert p.tools[0].extruded - before == pytest.approx((40 + 54) * 0.95)
     assert p.tools[0].path.gap == pytest.approx(12)
     fed = p.job.fed_mm
     sim.advance(10)  # the change's end: back to the gap 0 the runout found, 12 fed
     assert p.job.phase is JobPhase.PRINTING and p.tools[0].path.gap == 0
     # The 12 fed all refill the gap; only the print since the return ended counts.
     ran = p.job.fed_mm - fed
-    assert p.tools[0].extruded - before == pytest.approx((40 + 27 + ran) * 0.95)
+    assert p.tools[0].extruded - before == pytest.approx((40 + 54 + ran) * 0.95)
     sim.tick(1)  # 5 mm printed, all counted
-    assert p.tools[0].extruded - before == pytest.approx((40 + 27 + ran + 5) * 0.95)
+    assert p.tools[0].extruded - before == pytest.approx((40 + 54 + ran + 5) * 0.95)
 
 
 def test_a_reload_during_a_print_on_the_ix():
@@ -335,8 +337,8 @@ def test_a_reload_resumes_at_the_gap_the_runout_found():
     p.load(0)
     reload_ends(sim, p)
     assert p.job.phase is JobPhase.RETURN
-    # As on the MK4 above: (40 + 27) counted, gap 12.
-    assert p.tools[0].extruded == pytest.approx((7 + 40 + 27) * 0.95)
+    # As on the MK4 above: (40 + 54) counted, gap 12.
+    assert p.tools[0].extruded == pytest.approx((7 + 40 + 54) * 0.95)
     assert p.tools[0].path.gap == pytest.approx(12)
     fed = p.job.fed_mm
     sim.advance(10)  # the change's end: 12 - 5 = 7 fed, gap 5, nothing counts
@@ -344,12 +346,12 @@ def test_a_reload_resumes_at_the_gap_the_runout_found():
     # The tick that ends the change prints a little of the gap's 5 away.
     ran = p.job.fed_mm - fed
     assert p.tools[0].path.gap == pytest.approx(5 - ran)
-    assert p.tools[0].extruded == pytest.approx((7 + 40 + 27) * 0.95)
+    assert p.tools[0].extruded == pytest.approx((7 + 40 + 54) * 0.95)
     sim.tick(1)  # 5 mm printed refill the rest of the gap and count what is over
     assert p.tools[0].path.gap == 0
-    assert p.tools[0].extruded == pytest.approx((7 + 40 + 27 + ran) * 0.95)
+    assert p.tools[0].extruded == pytest.approx((7 + 40 + 54 + ran) * 0.95)
     sim.tick(1)  # 5 mm printed, all counted
-    assert p.tools[0].extruded == pytest.approx((7 + 40 + 27 + ran + 5) * 0.95)
+    assert p.tools[0].extruded == pytest.approx((7 + 40 + 54 + ran + 5) * 0.95)
 
 
 def test_a_reload_in_the_preheat_resumes_at_its_gap():
@@ -366,7 +368,7 @@ def test_a_reload_in_the_preheat_resumes_at_its_gap():
     # The change's end: 12 - 10 = 2 fed, gap 10, back to the preheat.
     assert p.job.phase is JobPhase.PREHEAT
     assert p.tools[0].path.gap == pytest.approx(10)
-    assert p.tools[0].extruded == pytest.approx((7 + 40 + 27) * 0.95)
+    assert p.tools[0].extruded == pytest.approx((7 + 40 + 54) * 0.95)
 
 
 def test_a_power_loss_after_a_reload_drops_the_restore():
