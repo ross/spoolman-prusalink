@@ -3,11 +3,13 @@ import pytest
 
 from spoolman_prusalink.errors import (
     BadAnswer,
+    BadURL,
     Busy,
     NotFound,
     Rejected,
     Unreachable,
     check,
+    check_url,
     parsing,
     record_failure,
     send,
@@ -143,3 +145,42 @@ def test_record_failure_compares_the_summary_not_the_body():
     assert record_failure(failing, 7, BadAnswer("502: request 1", 502, "502")) is True
     assert record_failure(failing, 7, BadAnswer("502: request 2", 502, "502")) is False
     assert record_failure(failing, 7, BadAnswer("503: request 3", 503, "503")) is True
+
+
+BAD_URLS = [
+    ("http://127.0.0.1:99999", "port 99999 is outside 0-65535"),
+    ("http://xn--a.com", "the host isn't valid"),
+    ("http://host:port", "Invalid port"),
+    ("http://[::1", "Invalid"),
+]
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://spoolman:7912", "http://[::1]:8080/x", "http://h:0", "http://h:65535", "http://h"],
+)
+def test_check_url_accepts_a_url_a_client_can_use(url):
+    check_url(url)
+
+
+@pytest.mark.parametrize("url, reason", BAD_URLS)
+def test_check_url_refuses_a_url_a_client_cant_use(url, reason):
+    with pytest.raises(BadURL) as raised:
+        check_url(url)
+    assert reason in str(raised.value)
+    assert url not in str(raised.value)
+    assert raised.value.url == url
+    assert not isinstance(raised.value, (Unreachable, BadAnswer))
+
+
+def test_check_url_refuses_a_port_just_past_the_range():
+    with pytest.raises(BadURL, match="port 65536"):
+        check_url("http://h:65536")
+
+
+@pytest.mark.parametrize("url, reason", BAD_URLS)
+def test_clients_refuse_a_url_they_cant_use(url, reason):
+    with pytest.raises(BadURL, match=reason):
+        Spoolman(url)
+    with pytest.raises(BadURL, match=reason):
+        PrusaLink(url, "key")

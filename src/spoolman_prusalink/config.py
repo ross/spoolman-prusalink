@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .errors import BadURL, check_url
+
 # The name of the printer in the single-printer config form, which has no name of its own.
 DEFAULT_PRINTER_NAME = "default"
 _NAME_PATTERN = r"[A-Za-z0-9_.-]{1,64}"
@@ -145,12 +147,22 @@ def _tools(entries: object, what: str, prefix: str = "") -> dict[int, str]:
     return tools
 
 
+def _checked_url(url: str, setting: str) -> str:
+    """Return `url`, or raise a `ConfigError` that names `setting` if no client can use it."""
+    try:
+        check_url(url)
+    except BadURL as e:
+        raise ConfigError(f"{setting} isn't a valid url: {e}") from e
+    return url
+
+
 def _url_key(url: str, prefix: str) -> str:
     """Normalize a printer URL for comparing two entries: scheme and host case, the default
     port, and a trailing slash don't make a different printer."""
     try:
         parts = urlsplit(url.strip())
-        port = parts.port  # Also raises for a port that isn't a number or is out of range.
+        # Raises for some URLs httpx accepts, such as a port with a sign or a stray bracket.
+        port = parts.port
     except ValueError as e:
         raise ConfigError(f"{prefix}.url isn't a valid url: {e}") from e
     scheme = parts.scheme.lower()
@@ -223,6 +235,7 @@ def _single_printer(raw: dict, env: dict[str, str]) -> PrinterConfig:
         _api_key_from_file(printer, "printer", env),
         _str(printer, "url", "", "printer.url"),
     )
+    _checked_url(url, "PRUSALINK_URL" if env.get("PRUSALINK_URL") else "printer.url")
     tools = _tools(raw.get("tools", []), "[[tools]]")
     if not tools and env.get("SPOOLMAN_PRUSALINK_LOCATION"):
         tools[0] = env["SPOOLMAN_PRUSALINK_LOCATION"]
@@ -249,6 +262,7 @@ def _listed_printer(entry: object, index: int, env: dict[str, str]) -> PrinterCo
     url = _str(entry, "url", "", f"{prefix}.url")
     if not url:
         raise ConfigError(f"{prefix} needs a url")
+    _checked_url(url, f"{prefix}.url")
     api_key = _api_key_from_file(entry, prefix, env)
     if not api_key:
         raise ConfigError(f"set {prefix}.api_key or {prefix}.api_key_env")
@@ -337,6 +351,7 @@ def load(path: str | os.PathLike | None, env: dict[str, str] | None = None) -> C
     spoolman_url = env.get("SPOOLMAN_URL") or file_spoolman_url
     if not spoolman_url:
         raise ConfigError("set spoolman.url or SPOOLMAN_URL")
+    _checked_url(spoolman_url, "SPOOLMAN_URL" if env.get("SPOOLMAN_URL") else "spoolman.url")
     bridge = _table(raw, "bridge")
 
     for key in _PRINTER_ONLY:

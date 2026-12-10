@@ -136,12 +136,13 @@ The decisions are in pure code, and `app.py` does the I/O around them:
   poll loop mustn't import them either.
 
 The clients, `prusalink.py`, `spoolman.py`, and `tagstation.py`, raise the `ServiceError`
-hierarchy in `errors.py`. The PrusaLink client also raises `NoFilamentEndpoint` when the
-firmware has no filament endpoint or no usage counters, and `PrinterBridge.read()` catches
-it separately. The Spoolman client also has the Spoolman steps of the tag station, which
-the poll loop doesn't call: `detail()` reads a `SpoolDetail`, `version()` reads Spoolman's
-version, `set_used_weight()` sets a spool's used weight, `spools_with_uuid()` looks a UUID
-up among every spool, archived ones included, `tag_holder()` finds the spool and the
+hierarchy in `errors.py`. The PrusaLink and Spoolman constructors raise `BadURL` for a URL
+`httpx` can't use, and `config.py` checks the same URLs with `check_url`. The PrusaLink
+client also raises `NoFilamentEndpoint` when the firmware has no filament endpoint or no
+usage counters, and `PrinterBridge.read()` catches it separately. The Spoolman client
+also has the Spoolman steps of the tag station, which the poll loop doesn't call:
+`detail()` reads a `SpoolDetail`, `version()` reads Spoolman's version, `set_used_weight()`
+sets a spool's used weight, `spools_with_uuid()` looks a UUID up among every spool, archived ones included, `tag_holder()` finds the spool and the
 filament that hold a UID, `link_tag()` links a chip's UID to a spool, and `scan_tag()` sends
 a tag image to Spoolman's scan route and returns a `ScanAnswer`. On the tag routes a 409
 raises `TagTaken`, which names the holder, and a Spoolman older than 0.27.0, which has no

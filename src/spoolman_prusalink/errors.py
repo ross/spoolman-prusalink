@@ -2,7 +2,9 @@
 
 Each client sends through `send`, checks the answer with `check`, and parses inside
 `parsing`. The bridge catches `ServiceError` and its subclasses only, so an error from
-the bridge's own code isn't mistaken for a bad answer.
+the bridge's own code isn't mistaken for a bad answer. `check_url` and `http_client` check
+a URL when a client is built, so a URL httpx accepts but can't connect to is a `BadURL` at
+construction and not an error from the first request.
 """
 
 from __future__ import annotations
@@ -40,6 +42,38 @@ def record_failure(failing: MutableMapping, key: Hashable, error: ServiceError) 
 
 class Unreachable(ServiceError):
     """No answer: the connection was refused or dropped, or the request timed out."""
+
+
+class BadURL(ServiceError):
+    """The URL a client is given can't be used, and asking again won't change that.
+
+    httpx refuses it, its port is outside 0-65535, or its host isn't valid IDNA. `str()`
+    is the reason only, so a caller can name the setting. `url` is the URL.
+    """
+
+    def __init__(self, url: str, reason: str) -> None:
+        super().__init__(reason)
+        self.url = url
+
+
+def check_url(url: str) -> None:
+    """Raise `BadURL` unless httpx can build a client for `url`, as far as the URL goes."""
+    try:
+        parsed = httpx.URL(url)
+        parsed.host  # noqa: B018 - Decoding the host raises for one that isn't valid IDNA.
+        port = parsed.port
+    except httpx.InvalidURL as e:
+        raise BadURL(url, str(e)) from e
+    except UnicodeError as e:  # `idna` raises its own subclass of this.
+        raise BadURL(url, f"the host isn't valid: {e}") from e
+    if port is not None and not 0 <= port <= 65535:
+        raise BadURL(url, f"port {port} is outside 0-65535")
+
+
+def http_client(url: str, **kwargs: Any) -> httpx.AsyncClient:
+    """Build an `httpx.AsyncClient` with `url` as its base URL. Raises `BadURL`."""
+    check_url(url)  # The client parses `url` as `check_url` does.
+    return httpx.AsyncClient(base_url=url, **kwargs)
 
 
 class BadAnswer(ServiceError):

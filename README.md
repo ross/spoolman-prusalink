@@ -154,7 +154,8 @@ With a `[[printers]]` list, `PRUSALINK_URL`, `PRUSALINK_API_KEY` and
 `SPOOLMAN_PRUSALINK_LOCATION` are an error, because there's no one printer
 for them to apply to. Each location must name exactly one tool across all
 printers, and two entries can't share a URL: the bridge refuses to start
-otherwise.
+otherwise. It also refuses to start, naming the setting, for a Spoolman or
+printer URL it can't use, such as a port above 65535.
 
 The name keys the printer's state in the database and appears in every
 ledger record, so keep it stable. Renaming a printer leaves the old name's

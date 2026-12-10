@@ -604,6 +604,41 @@ def test_config_rejects_non_string_urls_and_locations(tmp_path, text, error):
         load(p, env={"PRUSALINK_API_KEY": "k"})
 
 
+BAD_URL_REASONS = [
+    ("http://127.0.0.1:99999", "port 99999 is outside 0-65535"),
+    ("http://xn--a.com", "the host isn't valid"),
+    ("http://host:port", "Invalid port"),
+]
+SINGLE = '[printer]\nurl = "{p}"\n[spoolman]\nurl = "{s}"\n[[tools]]\nindex = 0\nlocation = "X"\n'
+
+
+@pytest.mark.parametrize("url, reason", BAD_URL_REASONS)
+def test_config_refuses_a_spoolman_url_no_client_can_use(tmp_path, url, reason):
+    p = tmp_path / "c.toml"
+    p.write_text(SINGLE.format(p="http://p", s=url))
+    with pytest.raises(ConfigError, match=re.escape(f"spoolman.url isn't a valid url: {reason}")):
+        load(p, env={"PRUSALINK_API_KEY": "k"})
+    p.write_text(SINGLE.format(p="http://p", s="http://s"))
+    env = {"PRUSALINK_API_KEY": "k", "SPOOLMAN_URL": url}
+    with pytest.raises(ConfigError, match=re.escape(f"SPOOLMAN_URL isn't a valid url: {reason}")):
+        load(p, env=env)
+
+
+@pytest.mark.parametrize("url, reason", BAD_URL_REASONS)
+def test_config_refuses_a_printer_url_no_client_can_use(tmp_path, url, reason):
+    p = tmp_path / "c.toml"
+    p.write_text(SINGLE.format(p=url, s="http://s"))
+    with pytest.raises(ConfigError, match=re.escape(f"printer.url isn't a valid url: {reason}")):
+        load(p, env={"PRUSALINK_API_KEY": "k"})
+    p.write_text(SINGLE.format(p="http://p", s="http://s"))
+    env = {"PRUSALINK_API_KEY": "k", "PRUSALINK_URL": url}
+    with pytest.raises(ConfigError, match=re.escape(f"PRUSALINK_URL isn't a valid url: {reason}")):
+        load(p, env=env)
+    p.write_text(PRINTERS_BASE.replace('url = "http://a"', f'url = "{url}"', 1))
+    with pytest.raises(ConfigError, match=re.escape(f".url isn't a valid url: {reason}")):
+        load(p, env={"CORE_KEY": "ka"})
+
+
 def test_config_file_that_is_not_utf8_is_a_config_error(tmp_path):
     p = tmp_path / "c.toml"
     p.write_bytes(b'[printer]\nurl = "\xff\xfe"\n')
@@ -739,6 +774,8 @@ def test_config_keeps_each_printers_settings(tmp_path):
         ),
         (('url = "http://b/"\n', 'url = "http://b:80a"\n'), "printers[mk4s].url isn't a valid"),
         (('url = "http://b/"\n', 'url = "http://b:99999"\n'), "printers[mk4s].url isn't a valid"),
+        # httpx takes a port with a sign, but the URL can't be compared with the others.
+        (('url = "http://b/"\n', 'url = "http://b:+80"\n'), "printers[mk4s].url isn't a valid"),
         (('url = "http://b/"\n', 'url = "http://[::1"\n'), "printers[mk4s].url isn't a valid"),
         (
             (MK4S_TOOL, MK4S_TOOL + '[[printers.tools]]\nindex = 0\nlocation = "MK4S T2"\n'),
