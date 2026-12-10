@@ -399,19 +399,34 @@ written.
   isn't in `IDLE_STATES`, so `sync_printer` doesn't upload. There's no 409:
   the bridge waits, as it does at the preview's questions (F28, F29).
 - **Effect**: A due write waits until the user's print ends. One dropped
-  job doesn't flag the spool. Charges aren't at risk: nothing extrudes in
-  the window.
+  job doesn't flag the spool. Two do, and the write then waits for a
+  change that starts it again, as W5 lists. Charges aren't at risk:
+  nothing extrudes in the window. After an upload the next poll comes at
+  `poll_printing`, 30 s by default, after the move has ended. With
+  `poll_printing` under about 13 s, a second poll can land in the same
+  move, so one print start can drop both jobs and flag the spool.
 - **Evidence**: Read in the firmware source. The window is from
   `F5-print` (2026-11-17): `IDLE` with no job for 14 s, then `PRINTING`
   with `time_printing` 13. The simulator models the move
-  (`Settings.vents_seconds`, `JobPhase.VENTS`). No bridge test keeps it.
-  To be confirmed: what an overwrite upload does in the move on the
-  printer; F15 says 2xx and nothing, from source.
+  (`Settings.vents_seconds`, `JobPhase.VENTS`). Shown in the simulator by
+  the tests in `tests/test_vents.py`: a swap's write and an edit dropped in
+  the move and written after the print, two drops in a row flagged, the
+  move after a preview question holding the write, and the same drop in
+  the start's blip. To be confirmed: what an overwrite upload does in the
+  move on the printer; F15 says 2xx and nothing, from source.
 - **Scenario rows**: W2, W5, W6, W14.
 - **To reproduce**: Set `vents_seconds` on a Core One L simulator, start a
-  user print for PETG from the preview with no question, and let a write
-  come due during the move.
-- **Status**: Open.
+  user print from the preview with no question, and let a write come due
+  during the move. `test_a_write_in_the_vent_move_is_dropped_and_made_after_the_print`
+  and `test_two_drops_in_a_row_flag_the_spool` in `tests/test_vents.py`
+  do this.
+- **Status**: Accepted (2026-12-09). The owner ruled it a documented
+  limit. Nothing the API shows tells the move from the preview, which
+  reads `IDLE` with no job too, so the bridge can't hold the upload there.
+  A dropped job costs one attempt, and the write waits until the print
+  ends, as any write due at a print start does. A false "didn't take"
+  needs two dropped jobs: two vent-move or blip starts in a row, or one
+  vent move with `poll_printing` under about 13 s.
 
 ## Charging
 
