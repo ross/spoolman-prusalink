@@ -3,8 +3,9 @@
 Each client sends through `send`, checks the answer with `check`, and parses inside
 `parsing`. The bridge catches `ServiceError` and its subclasses only, so an error from
 the bridge's own code isn't mistaken for a bad answer. `check_url` and `http_client` check
-a URL when a client is built, so a URL httpx accepts but can't connect to is a `BadURL` at
-construction and not an error from the first request.
+a URL when a client is built: one with no http or https scheme, no host, a port outside
+0-65535, or a host that isn't valid IDNA is a `BadURL` there, and not a failure on every
+request. A URL that passes may still be unreachable.
 """
 
 from __future__ import annotations
@@ -47,7 +48,8 @@ class Unreachable(ServiceError):
 class BadURL(ServiceError):
     """The URL a client is given can't be used, and asking again won't change that.
 
-    httpx refuses it, its port is outside 0-65535, or its host isn't valid IDNA. `str()`
+    httpx refuses it, its scheme isn't http or https, it has no host, its port is outside
+    0-65535, or its host isn't valid IDNA. `str()`
     is the reason only, so a caller can name the setting. `url` is the URL.
     """
 
@@ -57,7 +59,7 @@ class BadURL(ServiceError):
 
 
 def check_url(url: str) -> None:
-    """Raise `BadURL` unless httpx can build a client for `url`, as far as the URL goes."""
+    """Raise `BadURL` unless `url` is one a client can send to, as far as the URL goes."""
     try:
         parsed = httpx.URL(url)
         parsed.host  # noqa: B018 - Decoding the host raises for one that isn't valid IDNA.
@@ -66,6 +68,10 @@ def check_url(url: str) -> None:
         raise BadURL(url, str(e)) from e
     except UnicodeError as e:  # `idna` raises its own subclass of this.
         raise BadURL(url, f"the host isn't valid: {e}") from e
+    if parsed.scheme not in ("http", "https"):
+        raise BadURL(url, "it must start with http:// or https://")
+    if not parsed.host:
+        raise BadURL(url, "it has no host")
     if port is not None and not 0 <= port <= 65535:
         raise BadURL(url, f"port {port} is outside 0-65535")
 

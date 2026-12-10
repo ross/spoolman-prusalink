@@ -608,6 +608,7 @@ BAD_URL_REASONS = [
     ("http://127.0.0.1:99999", "port 99999 is outside 0-65535"),
     ("http://xn--a.com", "the host isn't valid"),
     ("http://host:port", "Invalid port"),
+    ("whale:8080", "it must start with http:// or https://"),
 ]
 SINGLE = '[printer]\nurl = "{p}"\n[spoolman]\nurl = "{s}"\n[[tools]]\nindex = 0\nlocation = "X"\n'
 
@@ -697,7 +698,10 @@ def test_config_from_environment_only():
     assert cfg.printers[0].tools == {0: "Core One L+"}
     assert cfg.db_file.as_posix() == "/data/bridge.db"
     with pytest.raises(ConfigError, match="SPOOLMAN_PRUSALINK_LOCATION"):
-        load(None, env={"PRUSALINK_URL": "p", "PRUSALINK_API_KEY": "k", "SPOOLMAN_URL": "s"})
+        load(
+            None,
+            env={"PRUSALINK_URL": "http://p", "PRUSALINK_API_KEY": "k", "SPOOLMAN_URL": "http://s"},
+        )
 
 
 PRINTERS_BASE = (
@@ -849,7 +853,11 @@ def test_config_url_keys_keep_ipv6_hosts_apart_from_their_port(tmp_path):
         ("", {"PRUSALINK_API_KEY": "k", "PRUSALINK_URL": "http://p"}, "configure [[tools]]"),
         (
             "",
-            {"PRUSALINK_API_KEY": "k", "PRUSALINK_URL": "p", "SPOOLMAN_PRUSALINK_LOCATION": "X"},
+            {
+                "PRUSALINK_API_KEY": "k",
+                "PRUSALINK_URL": "http://p",
+                "SPOOLMAN_PRUSALINK_LOCATION": "X",
+            },
             "set spoolman.url",
         ),
         ("[printer]\napi_key = 5\n[spoolman]\nurl = 5\n", {}, "printer.api_key must be a string"),

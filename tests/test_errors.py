@@ -152,12 +152,24 @@ BAD_URLS = [
     ("http://xn--a.com", "the host isn't valid"),
     ("http://host:port", "Invalid port"),
     ("http://[::1", "Invalid"),
+    ("whale:8080", "must start with http:// or https://"),
+    ("whale", "must start with http:// or https://"),
+    ("ftp://whale", "must start with http:// or https://"),
+    ("http://", "it has no host"),
+    ("http://:80", "it has no host"),
 ]
 
 
 @pytest.mark.parametrize(
     "url",
-    ["http://spoolman:7912", "http://[::1]:8080/x", "http://h:0", "http://h:65535", "http://h"],
+    [
+        "http://spoolman:7912",
+        "HTTPS://spoolman/",
+        "http://[::1]:8080/x",
+        "http://h:0",
+        "http://h:65535",
+        "http://h",
+    ],
 )
 def test_check_url_accepts_a_url_a_client_can_use(url):
     check_url(url)
