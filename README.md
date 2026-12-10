@@ -569,7 +569,8 @@ moment after a power cut, so a write due during a print can lose that print.
 
 On a printer whose chamber vents move on their own, a Core One L or a Core
 One set to automatic vent control, a print's start reads idle with no job
-for about 13 s while the vents move. A write that comes due then is
+for about 13 s while the vents move, unless the print's preview asked a
+question. A write that comes due then is
 uploaded, and the printer ignores it, so the write is made after the
 print. If the retry is ignored too, the spool is flagged "didn't take", as
 for any write that didn't take.

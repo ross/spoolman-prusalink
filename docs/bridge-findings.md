@@ -425,7 +425,8 @@ written.
   reads `IDLE` with no job too, so the bridge can't hold the upload there.
   A dropped job costs one attempt, and the write waits until the print
   ends, as any write due at a print start does. A false "didn't take"
-  needs two vent-move starts in a row.
+  needs two dropped jobs: two vent-move or blip starts in a row, or one
+  vent move with `poll_printing` under about 13 s.
 
 ## Charging
 
