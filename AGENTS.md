@@ -142,8 +142,8 @@ client also raises `NoFilamentEndpoint` when the firmware has no filament endpoi
 usage counters, and `PrinterBridge.read()` catches it separately. The Spoolman client
 also has the Spoolman steps of the tag station, which the poll loop doesn't call:
 `detail()` reads a `SpoolDetail`, `version()` reads Spoolman's version, `set_used_weight()`
-sets a spool's used weight, `spools_with_uuid()` looks a UUID up among every spool, archived ones included, `tag_holder()` finds the spool and the
-filament that hold a UID, `link_tag()` links a chip's UID to a spool, and `scan_tag()` sends
+sets a spool's used weight, `spools_with_uuid()` looks a UUID up among every spool,
+archived ones included, `tag_holder()` finds the spool and the filament that hold a UID, `link_tag()` links a chip's UID to a spool, and `scan_tag()` sends
 a tag image to Spoolman's scan route and returns a `ScanAnswer`. On the tag routes a 409
 raises `TagTaken`, which names the holder, and a Spoolman older than 0.27.0, which has no
 tag routes, raises `TagsUnsupported` rather than `NotFound`. `tagstation.py` is the client
