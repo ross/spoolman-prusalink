@@ -97,32 +97,40 @@ def test_menu_use_dismisses_the_finished_screen():
 
 def test_load_runs_its_steps():
     # A Core One L loads 40 mm slow, 20 mm fast, writes the type, purges 80 mm (its
-    # high-flow nozzle doubles the 40) and retracts 8, at 10 mm/s.
+    # high-flow nozzle doubles the 40) and retracts 8, at 10 mm/s. Each move counts whole
+    # when it's planned, as it starts, and then takes its time (F3).
     sim, p = make()
     p.unload(0)
     run(sim, 3.1)
     base = tool0(p).extruded
     p.load(0, source="preset", name="PETG")
     assert p.state is State.BUSY and tool0(p).process.phase == "SLOW"
-    sim.tick(4.0)  # the slow load fills the 40 mm gap: nothing counted
+    sim.tick(2.0)  # the slow load, planned whole, fills the 40 mm gap: nothing counted
     assert tool0(p).extruded == base and tool0(p).path.gap == 0
+    assert tool0(p).process.phase == "SLOW"
+    sim.tick(2.0)  # the slow load ends, and the fast load counts when it's planned
     assert tool0(p).process.phase == "FAST"
-    sim.tick(1.5)  # 15 of the 20 mm fast load: 15 * 0.95
-    assert tool0(p).extruded == pytest.approx(base + 14.25)
+    assert tool0(p).extruded == pytest.approx(base + 19)
+    sim.tick(1.5)  # 15 of the 20 mm fast load run: nothing more counts
+    assert tool0(p).extruded == pytest.approx(base + 19)
     assert shown(p) is None
-    sim.tick(0.5)  # the fast load ends and the type is written before the purge
+    sim.tick(0.5)  # the fast load ends, the type is written and the purge planned
     assert shown(p) == {"name": "PETG"}
     assert tool0(p).process.phase == "PURGE"
     assert not tool0(p).path.loaded
-    sim.tick(8.0)  # the purge: (20 + 80) * 0.95
+    assert tool0(p).extruded == pytest.approx(base + 95)  # (20 + 80) * 0.95, with the type
+    sim.tick(4.0)  # halfway through the purge: it has all counted
     assert tool0(p).extruded == pytest.approx(base + 95)
+    assert tool0(p).process.phase == "PURGE"
+    sim.tick(4.0)
     assert tool0(p).process.phase == "RETRACT"
     sim.tick(0.8)  # the retract only grows the gap, to 8
     t = tool0(p)
-    # The auto-retract feeds the tracker's 8 mm back at once (gap 0), then runs its steps.
+    # The auto-retract feeds the tracker's 8 mm back at once (gap 0), then plans its steps
+    # at once: the 8 mm feed and 15 of the 55 mm feed count.
     assert t.process.phase == "RAM" and not t.path.loaded
-    assert t.extruded == pytest.approx(base + 95) and t.path.gap == 0
-    sim.tick(25.3)  # 253 mm of steps: the 8 mm feed and 15 of the 55 mm feed count
+    assert t.extruded == pytest.approx(base + 95 + 23 * 0.95)
+    sim.tick(25.3)  # 253 mm of steps run: nothing more counts
     assert t.path.loaded and t.process is None
     assert t.extruded == pytest.approx(base + 95 + 23 * 0.95)
     assert (t.path.gap, t.path.gap_valid, t.path.auto_retracted) == (40, False, 55)
@@ -132,10 +140,10 @@ def test_load_runs_its_steps():
 def test_fresh_load_on_loaded_tool_feeds_under_old_material():
     sim, p = make(slow_load_mm=5, fast_load_mm=5)
     p.load(0, source="preset", name="PETG", purge_mm=10)
-    sim.tick(0.5)  # the gap is 0, so the slow load counts: 5 * 0.95
+    sim.tick(0.25)  # the gap is 0, so the slow load counts whole when planned: 5 * 0.95
     assert shown(p)["name"] == "PLA"
     assert tool0(p).extruded == pytest.approx(4.75)
-    sim.tick(1.0)
+    sim.tick(1.25)
     assert shown(p) == {"name": "PETG"}
 
 

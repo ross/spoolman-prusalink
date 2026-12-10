@@ -370,6 +370,9 @@ WAITS = frozenset({INSERT_STEP, ASK_STEP, PARK_STEP, HEAT_STEP})
 # A tag load's assisted insertion: the gears turn while the user pushes the filament from
 # the side sensor to the extruder's, which reads none until it's over.
 ASSIST_STEP = "ASSIST"
+# A planned feed's feed back of a stored auto-retracted distance, which runs before the
+# feed is planned.
+FEED_BACK_STEP = "FEED_BACK"
 UNSENSED = frozenset({INSERT_STEP, ASSIST_STEP})
 MARKERS = frozenset(
     {
@@ -388,12 +391,21 @@ MARKERS = frozenset(
 class LoadStep:
     """One step of a load or unload: a signed E move in commanded mm, or a marker."""
 
-    # A move's phase is ASSIST, SLOW, FAST, PURGE, PRIME, RETRACT, RAM or UNLOAD, or on an MMU FEED,
-    # the firmware's tool-change feed, or LOAD, its load to the nozzle; a marker's is one of
-    # MARKERS, and a wait's one of WAITS.
+    # A move's phase is ASSIST, SLOW, FAST, PURGE, PRIME, RETRACT, RAM, UNLOAD or FEED_BACK,
+    # or on an MMU FEED, the firmware's tool-change feed, or LOAD, its load to the nozzle; a
+    # marker's is one of MARKERS, and a wait's one of WAITS.
     phase: str
     # What's left of the move: positive feeds, negative retracts. For a wait, its seconds.
     mm: float = 0.0
+    # Whether the move counts whole when it comes up, as the planner counts a move it plans
+    # (`Planner::buffer_segment`, `planner.cpp:2206-2222`), and then only takes its time.
+    # A move without it counts as it runs.
+    planned: bool = False
+    # Whether the firmware plans the next move together with this one, before this one
+    # runs: a ramming sequence's moves, and a print's prime and its retract.
+    with_next: bool = False
+    # Whether a planned move has counted.
+    counted: bool = False
 
 
 @dataclass
@@ -422,8 +434,9 @@ class LoadProcess:
 @dataclass
 class UnloadProcess:
     """An unload: its steps, spread evenly over its duration, after `wait` seconds with
-    nothing moving. It ends when the time is up, with every step run. A menu unload has no
-    wait; a filament change's waits while the head finishes its moves and parks."""
+    nothing moving. A planned step counts whole when it comes up (`LoadStep.planned`). It
+    ends when the time is up, with every step run. A menu unload has no wait; a filament
+    change's a filament change's waits while the head finishes its moves and parks."""
 
     steps: list[LoadStep]
     remaining: float  # seconds

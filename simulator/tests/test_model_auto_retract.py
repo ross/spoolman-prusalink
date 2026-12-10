@@ -200,8 +200,10 @@ def test_the_unload_moves_over_its_duration_and_records_at_the_end():
     p.extrude(0, 10)
     base = p.tools[0].extruded
     p.unload(0)
-    sim.tick(0.5)  # a sixth of the 3 s: 8 deretracted 0, then 8 of the steps' 333 mm
-    assert p.tools[0].extruded - base == pytest.approx(8 * 0.95)
+    # A sixth of the 3 s: 8 deretracted 0, then the ramming, planned whole as it starts,
+    # counts its 8 and 15 of its 55, though only 55 of the steps' 333 mm have run.
+    sim.tick(0.5)
+    assert p.tools[0].extruded - base == pytest.approx(23 * 0.95)
     assert p.state is State.BUSY and p.tools[0].unload_count == 0
     sim.tick(2.4)
     assert p.tools[0].unload_count == 0

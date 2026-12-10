@@ -69,6 +69,7 @@ from simulator.tool import (
     DERETRACT_STEP,
     DESELECT_STEP,
     EPSILON,
+    FEED_BACK_STEP,
     HEAT_STEP,
     INDX_EXTRUDER,
     INDX_PRESETS,
@@ -109,6 +110,9 @@ from simulator.tool import (
 )
 
 EVENT_LIMIT = 2000
+# The load's moves the pause plans through `do_e_move_notify_progress`, which feeds back a
+# stored auto-retracted distance before it plans them (`pause.cpp:377-394`).
+PAUSE_MOVES = frozenset({"SLOW", "FAST", "PURGE"})
 SNAPSHOT_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 # The shortest purge a load runs, whatever the override: `minimal_purge` in
 # `src/marlin_stubs/include/pause_settings.hpp`. `script/firmware-check` compares it with
@@ -1198,9 +1202,15 @@ class SimPrinter:
     @staticmethod
     def _ram_steps(sequence: Ramming) -> list[LoadStep]:
         """A ramming sequence as `RammingSequence::execute` runs it: one that starts with a
-        feed first feeds back what's retracted (`mapi::fully_deretract`)."""
+        feed first feeds back what's retracted (`mapi::fully_deretract`). It plans every
+        move in one pass, with no wait between them, and then waits for them to run
+        (`ramming_sequence.cpp:20-28`), so they all count when the sequence starts."""
         first = [LoadStep(DERETRACT_STEP)] if sequence[0][0] > 0 else []
-        return first + [LoadStep("RAM", e) for e, _feedrate in sequence]
+        last = len(sequence) - 1
+        return first + [
+            LoadStep("RAM", e, planned=True, with_next=i < last)
+            for i, (e, _feedrate) in enumerate(sequence)
+        ]
 
     def _auto_retract_steps(self, tool: SimTool) -> list[LoadStep]:
         """The auto-retract's steps, or none where the firmware skips it.
@@ -1231,12 +1241,13 @@ class SimPrinter:
         ex = self.model.extruder
         unload = ex.lengths.unload_mm
         if ex.auto_retracts and ex.cold_unload and tool.path.fully_retracted(ex.full_retract_mm):
-            return [LoadStep("UNLOAD", -max(unload - (tool.path.auto_retracted or 0.0), 0.0))]
+            cold = -max(unload - (tool.path.auto_retracted or 0.0), 0.0)
+            return [LoadStep("UNLOAD", cold, planned=True)]
         sequence = self._sequence(case, tool)
         return [
-            LoadStep("PURGE", ex.unload_purge_mm),
+            LoadStep("PURGE", ex.unload_purge_mm, planned=True),
             *self._ram_steps(sequence),
-            LoadStep("UNLOAD", -max(unload - retracted_distance(sequence), 0)),
+            LoadStep("UNLOAD", -max(unload - retracted_distance(sequence), 0), planned=True),
         ]
 
     def _settle(self, tool: SimTool, steps: list[LoadStep], material: Material | None) -> None:
@@ -1246,6 +1257,7 @@ class SimPrinter:
             step = steps[0]
             if step.phase not in MARKERS:
                 if abs(step.mm) > EPSILON:
+                    self._plan(tool, steps)
                     return
                 steps.pop(0)
                 continue
@@ -1280,12 +1292,48 @@ class SimPrinter:
             m.tag = replace(m.tag, since=tool.extruded)
             self._log("load", f"T{tool.index} tag read: {m.tag.remaining_weight:g} g left")
 
+    def _plan(self, tool: SimTool, steps: list[LoadStep]) -> None:
+        """Count the head move whole if the firmware plans it whole, with the moves it plans
+        together with it. The step then only takes its time.
+
+        The pause's moves are each one `mapi::extruder_move`, which is one
+        `Planner::buffer_segment` call (`src/common/mapi/motion.cpp:31-49`), and that's one
+        planner block (`_buffer_msteps`, `planner.cpp:1171-1201`). The tracker counts it there,
+        when it's planned (`planner.cpp:2206-2222`). The firmware's own comment says a quick
+        stop that discards the planned move later doesn't take the count back (`:2207-2208`),
+        so a load stopped mid-purge has counted the whole purge.
+
+        A load's feed or purge first feeds back a stored auto-retracted distance, and waits
+        for that move to run before it plans its own (`maybe_deretract_to_nozzle`,
+        `auto_retract.cpp:203-216`, from `do_e_move_notify_progress`, `pause.cpp:378-385`):
+        the feed back counts and takes its time first, as `FEED_BACK`, and the feed counts
+        after it. Any other feed is planned first, and the planner's hook feeds back as it
+        plans it (`planner.cpp:2223-2229`), so both count at once, as `_track` counts them.
+        """
+        head = steps[0]
+        stored = tool.path.auto_retracted
+        feeds_back = head.phase in PAUSE_MOVES and head.mm > 0
+        if head.planned and not head.counted and feeds_back and stored:
+            self._deretract(tool)
+            steps.insert(0, LoadStep(FEED_BACK_STEP, stored, planned=True, counted=True))
+            return
+        if not head.planned or head.counted:
+            return
+        group = 1
+        while steps[group - 1].with_next:
+            group += 1
+        for step in steps[:group]:
+            step.counted = True
+            self._track(tool, step.mm)
+
     def _move(self, tool: SimTool, steps: list[LoadStep], most: float) -> float:
-        """Run the head move for up to `most` mm; return the mm moved."""
+        """Run the head move for up to `most` mm; return the mm moved. A planned move has
+        counted already."""
         step = steps[0]
         moved = min(abs(step.mm), most)
         move = moved if step.mm > 0 else -moved
-        self._track(tool, move)
+        if not step.counted:
+            self._track(tool, move)
         step.mm -= move
         return moved
 
@@ -1335,8 +1383,8 @@ class SimPrinter:
         return [
             LoadStep(INSERT_STEP, s.insert_seconds),
             LoadStep(ASK_STEP, s.continue_seconds),
-            LoadStep("SLOW", slow),
-            LoadStep("FAST", fast),
+            LoadStep("SLOW", slow, planned=True),
+            LoadStep("FAST", fast, planned=True),
             *self._purge_steps(purge, extra, printing, auto_retract=auto_retract),
         ]
 
@@ -1364,9 +1412,9 @@ class SimPrinter:
         return [
             LoadStep(INSERT_STEP, s.insert_seconds),
             LoadStep(ASSIST_STEP, s.assist_mm),
-            LoadStep("SLOW", slow),
+            LoadStep("SLOW", slow, planned=True),
             LoadStep(HEAT_STEP, s.heat_seconds),
-            LoadStep("FAST", fast),
+            LoadStep("FAST", fast, planned=True),
             *self._purge_steps(purge, 0.0, False, auto_retract=True, park=False),
         ]
 
@@ -1395,23 +1443,41 @@ class SimPrinter:
             purge = max(purge, MINIMAL_PURGE_MM)
         purge += extra
         if ex.cleaner_purge_mm == 0:  # the iX
-            purge = math.ceil(purge / IX_PURGE_STEP_MM - EPSILON) * IX_PURGE_STEP_MM
+            count = math.ceil(purge / IX_PURGE_STEP_MM - EPSILON)
+            # Each 5 mm is planned once the one before has run (`pause.cpp:858-868`).
+            moves = [LoadStep("PURGE", IX_PURGE_STEP_MM, planned=True) for _ in range(count)]
+        elif ex.cleaner_purge_mm:
+            # INDX purges in its cleaner's G-code, which the simulator doesn't read, so its
+            # purge counts as it runs (`nozzle_cleaner_purge_sequence`, `pause.cpp:879`).
+            moves = [LoadStep("PURGE", purge)]
+        else:
+            moves = [LoadStep("PURGE", purge, planned=True)]
         steps = [
             *([LoadStep(PARK_STEP, s.purge_park_seconds)] if park else []),
             LoadStep(TYPE_STEP),
-            LoadStep("PURGE", purge),
+            *moves,
             LoadStep(TAG_STEP),
         ]
         if ex.cleaner_purge_mm is None:
-            steps.append(LoadStep("RETRACT", -lengths.retract_mm))
+            steps.append(LoadStep("RETRACT", -lengths.retract_mm, planned=True))
         if ex.cleaner_auto_retract:
             steps.append(LoadStep(AUTO_RETRACT_STEP))
         steps.append(LoadStep(ASK_STEP, s.color_seconds))
         if printing:
-            steps += [LoadStep("PRIME", lengths.prime_mm), LoadStep("RETRACT", -lengths.retract_mm)]
+            steps += self._prime_steps()
         elif auto_retract:
             steps.append(LoadStep(AUTO_RETRACT_STEP))
         return steps
+
+    def _prime_steps(self) -> list[LoadStep]:
+        """The prime and retract after Yes at a print's color question, both planned before
+        either runs (`plan_e_move` twice, then `planner.synchronize`, in
+        `load_finalize_process`, `pause.cpp:1062-1070`)."""
+        lengths = self.model.extruder.lengths
+        return [
+            LoadStep("PRIME", lengths.prime_mm, planned=True, with_next=True),
+            LoadStep("RETRACT", -lengths.retract_mm, planned=True),
+        ]
 
     def _mmu_unload_steps(self) -> list[LoadStep]:
         """The moves of an MMU unload, then its slot switch (`MMU2::UnloadObeyAutoRetracted`
@@ -1457,12 +1523,10 @@ class SimPrinter:
         change never cleared it. The color question isn't modeled: the change ends with the
         reload, and the print goes on with nothing to resume.
         """
-        lengths = self.model.extruder.lengths
         return [
             *self._mmu_change_steps(selected=False),
             *(LoadStep("LOAD", mm) for mm in nozzle_load()),
-            LoadStep("PRIME", lengths.prime_mm),
-            LoadStep("RETRACT", -lengths.retract_mm),
+            *self._prime_steps(),
         ]
 
     def _mmu_change(self, new: SimTool) -> None:
