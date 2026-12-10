@@ -124,8 +124,10 @@ script/integration --cov=spoolman_prusalink --cov-fail-under=0
 - **Short phases.** The simulator's settings in `conftest.py` make unloads,
   loads, prints and sync jobs take a second or so.
 - **Counts by model.** Each model counts a move only past its retraction gap,
-  times its feed ratio. The printer's counter reads whole millimetres, so a
-  charge is the difference of two whole numbers. `LOADS` in `conftest.py`
+  times its feed ratio. A Move E, `extrude`, is scaled by 1 / the feed
+  ratio first, so it counts the millimetres dialed. The printer's counter
+  reads whole millimetres, so a charge is the difference of two whole
+  numbers. `LOADS` in `conftest.py`
   holds what a load after an unload counts on each model. A Core One L load
   counts 116.85 mm and leaves the filament 55 mm retracted, so the next feed
   counts 15 mm more than it feeds. A menu unload right after a load counts

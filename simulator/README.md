@@ -183,7 +183,10 @@ that trace. The points that matter for the bridge, in short:
   auto-retract distance and its sensor. A retract grows the path's gap up to
   the model's limit, 40 mm or 27 mm on INDX. A feed fills the gap first, and
   what goes past it counts times the model's feed ratio: 380/400 steps, or
-  550/576 on INDX. This covers prints, loads, purges and manual moves.
+  550/576 on INDX. This covers prints, loads, purges and manual moves. The
+  Move E menu, `extrude` and `retract`, scales its move by 1 / the feed
+  ratio first, as the firmware's menu does, so past the gap it counts the
+  millimetres dialed.
 - A menu load feeds the model's slow and fast lengths with no material
   reported, sets the material, then purges. The purge ends with an 8 mm
   retract, except on the iX and INDX, whose nozzle cleaners end it. A
