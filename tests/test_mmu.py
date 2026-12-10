@@ -129,8 +129,8 @@ async def test_turning_the_mmu_off_with_slot_2_loaded_charges_slot_0(tmp_path):
     await run(station, lambda: p.tools[0].process is None)
     await bridge.poll()
     assert swaps(tmp_path, mark) == []
-    # Slot 2's load counts 44.65 on spool 3; the 100 mm move counts 95 on spool 1.
-    assert totals(fake) == {3: 44, 1: 95}
+    # Slot 2's load counts 44.65 on spool 3; the 100 mm Move E counts 100 on spool 1.
+    assert totals(fake) == {3: 44, 1: 100}
     assert fake.flag(1) is None and fake.flag(3) is None
     await bridge.aclose()
 

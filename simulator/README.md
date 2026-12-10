@@ -76,7 +76,9 @@ poll_idle = 3
 See [sim.example.toml](sim.example.toml), which shows every setting with its
 default. A printer has a `model` (a PrusaLink type code such as `8.1.0`), an
 `api_key`, a `firmware` mode, `checks` for the print preview, `high_flow`
-for a high-flow nozzle, `sensors` for the menu's switch of every filament
+for a high-flow nozzle (left out, a factory-fresh printer's: on for the iX,
+every Core One build, the MK4 family, the XLS and the XL dev kit, off for the
+MINI, the MK3.5 family and the XL), `sensors` for the menu's switch of every filament
 sensor, `picked_tool` for the tool picked at start, and `[[printers.tools]]`
 entries that can start loaded with a material and counters. `picked_tool`
 names an enabled tool; left out, a direct printer has tool 0 picked and a
@@ -181,7 +183,10 @@ that trace. The points that matter for the bridge, in short:
   auto-retract distance and its sensor. A retract grows the path's gap up to
   the model's limit, 40 mm or 27 mm on INDX. A feed fills the gap first, and
   what goes past it counts times the model's feed ratio: 380/400 steps, or
-  550/576 on INDX. This covers prints, loads, purges and manual moves.
+  550/576 on INDX. This covers prints, loads, purges and manual moves. The
+  Move E menu, `extrude` and `retract`, scales its move by 1 / the feed
+  ratio first, as the firmware's menu does, so past the gap it counts the
+  millimetres dialed.
 - A menu load feeds the model's slow and fast lengths with no material
   reported, sets the material, then purges. The purge ends with an 8 mm
   retract, except on the iX and INDX, whose nozzle cleaners end it. A
@@ -189,10 +194,10 @@ that trace. The points that matter for the bridge, in short:
   fixed 25 mm. An idle load then auto-retracts. A reload during a print
   primes 4 mm and retracts 8 mm instead, and the change's end puts the tool
   back at the gap it had when the change began. From a full gap, a Core One L load
-  counts 20 mm before the material shows and 63 mm after, times the feed
-  ratio: 40 mm of purge and 23 mm of auto-retract ramming. With the
-  high-flow nozzle the Core One and Core One L ship with, the purge is
-  80 mm. A load's waits for the user are settings that default to 0:
+  counts 20 mm before the material shows and 103 mm after, times the feed
+  ratio: 80 mm of purge, for the high-flow nozzle it ships with, and 23 mm of
+  auto-retract ramming. With a standard nozzle the purge is 40 mm and the load
+  counts 63 mm after. A load's waits for the user are settings that default to 0:
   `insert_seconds` before the filament reaches the sensor, which reads none
   until then, `continue_seconds` at the sensor, `purge_park_seconds` for the
   head's move to the purge, and `color_seconds` at the color question after

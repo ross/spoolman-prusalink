@@ -57,15 +57,18 @@ NEXTRUDER_AUTO_RETRACT = 23
 # From a full gap: (slow + fast - gap) before the type; then the purge and the
 # auto-retract; then the gap, whether the tracker trusts it, and the stored distance.
 FULL_GAP = {
-    # MK4S: 40 mm gap; 30 slow + 50 fast = 80, 40 past the gap; 27 mm purge; the 8 mm
-    # retract (gap 8), which the auto-retract feeds back first (gap 0), then 23.
-    "1.4.1": (40 * 0.95, (27 + 23) * 0.95, 40, False, 55),
-    # XL: the MK4's numbers.
+    # MK4S: 40 mm gap; 30 slow + 50 fast = 80, 40 past the gap; the 27 mm purge doubled by
+    # the high-flow nozzle its build's first run sets; the 8 mm retract (gap 8), which the
+    # auto-retract feeds back first (gap 0), then 23.
+    "1.4.1": (40 * 0.95, (54 + 23) * 0.95, 40, False, 55),
+    # XL: the MK4's lengths, with a standard nozzle.
     "3.1.0": (40 * 0.95, (27 + 23) * 0.95, 40, False, 55),
-    # Core One L: 40 slow + 20 fast = 60, 20 past the gap; 40 mm purge; retract, then 23.
-    "8.1.0": (20 * 0.95, (40 + 23) * 0.95, 40, False, 55),
-    # iX: 40 slow + 45 fast = 85, 45 past the gap; 40 mm purge, no retract, then 23.
-    "4.1.0": (45 * 0.95, (40 + 23) * 0.95, 40, False, 55),
+    # Core One L: 40 slow + 20 fast = 60, 20 past the gap; the 40 mm purge doubled by its
+    # high-flow nozzle; retract, then 23.
+    "8.1.0": (20 * 0.95, (80 + 23) * 0.95, 40, False, 55),
+    # iX: 40 slow + 45 fast = 85, 45 past the gap; the 40 mm purge doubled by its high-flow
+    # nozzle, no retract, then 23.
+    "4.1.0": (45 * 0.95, (80 + 23) * 0.95, 40, False, 55),
     # Core One L INDX: 27 mm gap; 15 slow + 25 fast = 40, 13 past it; the cleaner's
     # 25 mm purge (gap 0); its M1705 auto-retract: +8 counts 8, -8 gap 8, +1 gap 7, -1
     # gap 8, 8 stored. The load's own auto-retract then finds it fully retracted.
@@ -112,6 +115,14 @@ def test_a_high_flow_nozzle_doubles_the_purge_except_on_indx(model, after):
     assert menu_load(sim, p)[1] == pytest.approx(after)
 
 
+@pytest.mark.parametrize("model", ["8.1.0", "4.1.0"])
+def test_a_standard_nozzle_purges_the_builds_length(model):
+    # A user who fitted a standard nozzle to a model that ships with a high-flow one.
+    sim, p = unloaded(model)
+    p.high_flow = False
+    assert menu_load(sim, p)[1] == pytest.approx((40 + 23) * 0.95)
+
+
 def test_the_overrides_apply_and_unset_back_to_the_models():
     sim, p = unloaded("8.1.0", slow_load_mm=10, fast_load_mm=50, purge_mm=5, feed_ratio=1.0)
     # 10 slow leaves 30 of the 40 mm gap, so 20 of the 50 fast count; the 5 mm purge; the
@@ -123,15 +134,16 @@ def test_the_overrides_apply_and_unset_back_to_the_models():
     )
     p.unload(0)  # auto-retracted: a cold unload, which counts nothing
     sim.advance(10)
-    assert menu_load(sim, p) == pytest.approx((20 * 0.95, (40 + 23) * 0.95))
+    # The model's: the high-flow purge of 80 mm.
+    assert menu_load(sim, p) == pytest.approx((20 * 0.95, (80 + 23) * 0.95))
     assert p.feed_ratio == 0.95
 
 
 def test_an_override_of_0_skips_the_step():
     sim, p = unloaded("8.1.0", slow_load_mm=0, fast_load_mm=0)
-    # Nothing feeds before the type; the 40 mm purge only fills the gap, so only the
-    # auto-retract counts.
-    assert menu_load(sim, p) == pytest.approx((0, 23 * 0.95))
+    # Nothing feeds before the type; the 80 mm high-flow purge fills the 40 mm gap and
+    # counts the other 40, then the auto-retract's 23.
+    assert menu_load(sim, p) == pytest.approx((0, (40 + 23) * 0.95))
 
 
 @pytest.mark.parametrize(("setting", "call"), [(0, None), (None, 0.5)])
@@ -193,16 +205,18 @@ def test_the_load_purge_override_wins_over_the_setting():
 
 def test_manual_moves_count_past_the_gap_and_retracts_stop_at_its_limit():
     sim, p = make("8.10.0", [loaded(0, PLA)])
+    # Move E commands the mm dialed over the ratio, and the gap keeps commanded mm.
     p.retract(0, 5)
     p.retract(0, 5)
-    assert p.tools[0].path.gap == 10
+    assert p.tools[0].path.gap == pytest.approx(10 / INDX_RATIO)
     p.extrude(0, 4)  # inside the gap: nothing counts
-    assert (p.tools[0].path.gap, p.tools[0].extruded) == (6, 0)
+    assert p.tools[0].path.gap == pytest.approx(6 / INDX_RATIO)
+    assert p.tools[0].extruded == 0
     p.retract(0, 100)  # the gap stops at INDX's 27 mm
     assert p.tools[0].path.gap == 27
-    p.extrude(0, 30)  # 27 refill it, 3 count
+    p.extrude(0, 30)  # 27 commanded refill it, and the rest counts
     assert p.tools[0].path.gap == 0
-    assert p.tools[0].extruded == pytest.approx(3 * INDX_RATIO)
+    assert p.tools[0].extruded == pytest.approx(30 - 27 * INDX_RATIO)
 
 
 def test_purge_filament_purges_and_auto_retracts_with_the_type_kept():
@@ -221,13 +235,13 @@ def test_purge_filament_purges_and_auto_retracts_with_the_type_kept():
 
 def test_purge_filament_feeds_an_auto_retract_back_first():
     # Auto-retracted, as a load leaves it: the purge's feed-back of 55 into the 40 mm gap
-    # counts 15, then the 40 mm purge and the auto-retract's 23.
+    # counts 15, then the 80 mm high-flow purge and the auto-retract's 23.
     sim, p = make("8.1.0", [loaded(0, PLA)])
     t = p.tools[0]
     t.path.auto_retracted, t.path.gap, t.path.gap_valid = 55.0, 40.0, False
     p.purge(0)
     sim.advance(100)
-    assert t.extruded == pytest.approx((15 + 40 + 23) * 0.95)
+    assert t.extruded == pytest.approx((15 + 80 + 23) * 0.95)
 
 
 def test_purge_filament_needs_a_stored_type_and_filament():
@@ -276,18 +290,19 @@ def test_a_reload_during_a_print_on_the_mk4():
     p.load(0)
     reload_ends(sim, p)
     assert p.job.phase is JobPhase.RETURN
-    # Gap 40. Slow 30: gap 10. Fast 50: 10 refill it, 40 count. Purge 27: counts. The
-    # purge's retract 8: gap 8. The prime 4: gap 4, nothing counts. The retract 8: gap 12.
-    assert p.tools[0].extruded - before == pytest.approx((40 + 27) * 0.95)
+    # Gap 40. Slow 30: gap 10. Fast 50: 10 refill it, 40 count. Purge 54, the high-flow
+    # nozzle's 27 doubled: counts. The purge's retract 8: gap 8. The prime 4: gap 4, nothing
+    # counts. The retract 8: gap 12.
+    assert p.tools[0].extruded - before == pytest.approx((40 + 54) * 0.95)
     assert p.tools[0].path.gap == pytest.approx(12)
     fed = p.job.fed_mm
     sim.advance(10)  # the change's end: back to the gap 0 the runout found, 12 fed
     assert p.job.phase is JobPhase.PRINTING and p.tools[0].path.gap == 0
     # The 12 fed all refill the gap; only the print since the return ended counts.
     ran = p.job.fed_mm - fed
-    assert p.tools[0].extruded - before == pytest.approx((40 + 27 + ran) * 0.95)
+    assert p.tools[0].extruded - before == pytest.approx((40 + 54 + ran) * 0.95)
     sim.tick(1)  # 5 mm printed, all counted
-    assert p.tools[0].extruded - before == pytest.approx((40 + 27 + ran + 5) * 0.95)
+    assert p.tools[0].extruded - before == pytest.approx((40 + 54 + ran + 5) * 0.95)
 
 
 def test_a_reload_during_a_print_on_the_ix():
@@ -296,24 +311,25 @@ def test_a_reload_during_a_print_on_the_ix():
     p.load(0)
     reload_ends(sim, p)
     assert p.job.phase is JobPhase.RETURN
-    # Gap 40. Slow 40: gap 0. Fast 45: counts. Purge 40: counts, and no retract after it.
+    # Gap 40. Slow 40: gap 0. Fast 45: counts. Purge 80, the high-flow nozzle's: counts,
+    # and no retract after it.
     # The prime 4: counts. The retract 8: gap 8.
-    assert p.tools[0].extruded - before == pytest.approx((45 + 40 + 4) * 0.95)
+    assert p.tools[0].extruded - before == pytest.approx((45 + 80 + 4) * 0.95)
     assert p.tools[0].path.gap == pytest.approx(8)
     fed = p.job.fed_mm
     sim.advance(10)  # the change's end: back to the gap 0 the runout found, 8 fed
     assert p.job.phase is JobPhase.PRINTING and p.tools[0].path.gap == 0
     # The 8 fed all refill the gap; only the print since the return ended counts.
     ran = p.job.fed_mm - fed
-    assert p.tools[0].extruded - before == pytest.approx((45 + 40 + 4 + ran) * 0.95)
+    assert p.tools[0].extruded - before == pytest.approx((45 + 80 + 4 + ran) * 0.95)
     sim.tick(1)  # 5 mm printed, all counted
-    assert p.tools[0].extruded - before == pytest.approx((45 + 40 + 4 + ran + 5) * 0.95)
+    assert p.tools[0].extruded - before == pytest.approx((45 + 80 + 4 + ran + 5) * 0.95)
 
 
 def test_a_reload_resumes_at_the_gap_the_runout_found():
     # The change ends after the head returns; hold the return open to see the reload's end.
     sim, p = make("1.4.1", [loaded(0, PLA)], change_return_seconds=10)
-    p.retract(0, 10)
+    p.retract(0, 9.5)  # commands 10: gap 10
     p.start_print(PrintSpec([Segment(0, 100)], preheat_s=0))
     sim.tick(0.8 + 1)  # 5 mm printed into the 10 mm gap: gap 5, nothing counts
     assert (p.tools[0].path.gap, p.tools[0].extruded) == (5, 0)
@@ -323,8 +339,8 @@ def test_a_reload_resumes_at_the_gap_the_runout_found():
     p.load(0)
     reload_ends(sim, p)
     assert p.job.phase is JobPhase.RETURN
-    # As on the MK4 above: (40 + 27) counted, gap 12.
-    assert p.tools[0].extruded == pytest.approx((7 + 40 + 27) * 0.95)
+    # As on the MK4 above: (40 + 54) counted, gap 12.
+    assert p.tools[0].extruded == pytest.approx((7 + 40 + 54) * 0.95)
     assert p.tools[0].path.gap == pytest.approx(12)
     fed = p.job.fed_mm
     sim.advance(10)  # the change's end: 12 - 5 = 7 fed, gap 5, nothing counts
@@ -332,17 +348,17 @@ def test_a_reload_resumes_at_the_gap_the_runout_found():
     # The tick that ends the change prints a little of the gap's 5 away.
     ran = p.job.fed_mm - fed
     assert p.tools[0].path.gap == pytest.approx(5 - ran)
-    assert p.tools[0].extruded == pytest.approx((7 + 40 + 27) * 0.95)
+    assert p.tools[0].extruded == pytest.approx((7 + 40 + 54) * 0.95)
     sim.tick(1)  # 5 mm printed refill the rest of the gap and count what is over
     assert p.tools[0].path.gap == 0
-    assert p.tools[0].extruded == pytest.approx((7 + 40 + 27 + ran) * 0.95)
+    assert p.tools[0].extruded == pytest.approx((7 + 40 + 54 + ran) * 0.95)
     sim.tick(1)  # 5 mm printed, all counted
-    assert p.tools[0].extruded == pytest.approx((7 + 40 + 27 + ran + 5) * 0.95)
+    assert p.tools[0].extruded == pytest.approx((7 + 40 + 54 + ran + 5) * 0.95)
 
 
 def test_a_reload_in_the_preheat_resumes_at_its_gap():
     sim, p = make("1.4.1", [loaded(0, PLA)])
-    p.retract(0, 10)
+    p.retract(0, 9.5)  # commands 10: gap 10
     p.start_print(PrintSpec([Segment(0, 100)], preheat_s=5))
     sim.tick(0.8 + 1)
     assert p.job.phase is JobPhase.PREHEAT
@@ -354,13 +370,13 @@ def test_a_reload_in_the_preheat_resumes_at_its_gap():
     # The change's end: 12 - 10 = 2 fed, gap 10, back to the preheat.
     assert p.job.phase is JobPhase.PREHEAT
     assert p.tools[0].path.gap == pytest.approx(10)
-    assert p.tools[0].extruded == pytest.approx((7 + 40 + 27) * 0.95)
+    assert p.tools[0].extruded == pytest.approx((7 + 40 + 54) * 0.95)
 
 
 def test_a_power_loss_after_a_reload_drops_the_restore():
     # The cut comes while the head is still returning, before the change's end restores.
     sim, p = make("1.4.1", [loaded(0, PLA)], change_return_seconds=10)
-    p.retract(0, 10)
+    p.retract(0, 9.5)  # commands 10: gap 10
     p.start_print(PrintSpec([Segment(0, 100)], preheat_s=0))
     sim.tick(0.8 + 1)
     p.runout(0)  # at gap 5
@@ -495,13 +511,14 @@ def test_a_tag_load_autoloads_with_no_continue():
     assert "PARK" not in names and names.count("ASK") == 1  # the color question only
     by_phase = {name: (present, counted) for name, present, counted in seen[:6]}
     assert by_phase["INSERT"] == (False, 0) and by_phase["ASSIST"] == (False, 0)
-    assert by_phase["SLOW"] == (True, 0)
+    # Each move counts whole when it's planned, so a phase shows its own move counted.
+    assert by_phase["SLOW"] == (True, pytest.approx(12 * 0.95))
     assert by_phase["HEAT"] == (True, pytest.approx(12 * 0.95))
-    assert by_phase["FAST"] == (True, pytest.approx(12 * 0.95))
-    assert by_phase["PURGE"] == (True, pytest.approx((12 + 20) * 0.95))
-    # 11, 19, 38 for the 40 mm purge, and the auto-retract's 22.
+    assert by_phase["FAST"] == (True, pytest.approx((12 + 20) * 0.95))
+    assert by_phase["PURGE"] == (True, pytest.approx((12 + 20 + 80) * 0.95))
+    # 11, 19, 76 for the 80 mm high-flow purge, and the auto-retract's 22, as the trace.
     counted = p.tools[0].extruded - base
-    assert counted == pytest.approx((12 + 20 + 40 + NEXTRUDER_AUTO_RETRACT) * 0.95)
+    assert counted == pytest.approx((12 + 20 + 80 + NEXTRUDER_AUTO_RETRACT) * 0.95)
 
 
 def test_a_tag_load_from_the_extruder_sensor_counts_as_a_menu_load():
@@ -538,3 +555,103 @@ def test_a_runout_reload_from_a_tag_takes_a_menu_loads_steps():
     names = [s.phase for s in p.tools[0].process.steps]
     assert "ASSIST" not in names and "HEAT" not in names
     assert names[:4] == ["SLOW", "FAST", "PARK", "TYPE"]
+
+
+# When a move counts: the planner counts a move when it's planned (F3), so each of the
+# pause's moves counts whole as it starts, and then only takes its time.
+
+
+def ticks_through(sim, t, phase: str) -> list[float]:
+    """Tick tool `t`'s process 0.1 s at a time while it shows `phase`; return what it had
+    counted at each tick."""
+    seen = []
+    while t.process is not None and t.process.phase == phase:
+        seen.append(t.extruded)
+        sim.tick(0.1)
+    return seen
+
+
+def test_the_purge_counts_whole_with_the_type():
+    """F3: the poll that first shows the type shows the whole purge, 76 mm, and a poll
+    while the purge runs sees nothing more."""
+    sim, p = unloaded("8.1.0")
+    t = p.tools[0]
+    base = t.extruded
+    p.load(0, source="preset", name="PETG")
+    while t.material is None:
+        sim.tick(0.1)
+    assert t.process.phase == "PURGE"
+    assert t.extruded - base == pytest.approx((20 + 80) * 0.95)
+    during = ticks_through(sim, t, "PURGE")
+    assert len(during) > 50  # 80 mm at 10 mm/s
+    assert during == [pytest.approx(base + 100 * 0.95)] * len(during)
+
+
+def test_a_stored_distance_feeds_back_before_the_slow_feed_is_planned():
+    """F29-sensors-off-print's menu load: the stored 55 mm is fed back, and the feed back
+    runs before the slow feed is planned, so 14, 38 and 19 count apart."""
+    sim, p = unloaded("8.1.0")
+    t = p.tools[0]
+    t.path.auto_retracted = 55.0  # as a cancelled print's end left it
+    base = t.extruded
+    p.load(0, source="preset", name="PETG")
+    back = ticks_through(sim, t, "FEED_BACK")
+    assert len(back) > 10  # 55 mm at 10 mm/s
+    assert back == [pytest.approx(base + 15 * 0.95)] * len(back)
+    slow = ticks_through(sim, t, "SLOW")
+    assert slow == [pytest.approx(base + 55 * 0.95)] * len(slow)
+    assert t.process.phase == "FAST"
+    assert t.extruded - base == pytest.approx(75 * 0.95)
+
+
+def test_a_cancel_mid_purge_keeps_the_whole_purge():
+    """The planner counted the whole purge when it planned it, and a stop that discards the
+    rest doesn't take that back (`planner.cpp:2207-2208`)."""
+    sim, p = make("8.1.0", [loaded(0, PLA)])
+    p.start_print(PrintSpec([Segment(0, 100)], preheat_s=0))
+    sim.tick(0.8 + 1)
+    p.runout(0)
+    t = p.tools[0]
+    p.load(0)
+    while t.material is None:
+        sim.tick(0.1)
+    planned = t.extruded
+    sim.tick(2.0)  # 20 of the 80 mm purge run
+    assert t.process.phase == "PURGE" and t.process.remaining == pytest.approx(60)
+    p.cancel()
+    # Only the end's auto-retract counts after it: the rest of the purge counted already.
+    assert t.process is None
+    assert t.extruded - planned == pytest.approx(NEXTRUDER_AUTO_RETRACT * 0.95)
+
+
+def test_the_ix_purges_five_mm_at_a_time():
+    """The iX plans each 5 mm of its purge once the one before has run, between its nozzle
+    cleaner's moves (`nozzle_cleaner_purge_sequence`)."""
+    sim, p = unloaded("4.1.0")
+    t = p.tools[0]
+    p.load(0, source="preset", name="PETG")
+    while t.material is None:
+        sim.tick(0.1)
+    typed = t.extruded
+    sim.tick(0.25)  # halfway through the first 5 mm: it has counted
+    assert t.extruded == pytest.approx(typed)
+    sim.tick(0.5)  # the second 5 mm is planned
+    assert t.extruded == pytest.approx(typed + 5 * 0.95)
+
+
+def test_a_prints_prime_and_retract_are_planned_together():
+    """After Yes at a print's color question the prime and the retract are both planned
+    before either runs (`load_finalize_process`)."""
+    sim, p = make("8.1.0", [loaded(0, PLA)])
+    p.start_print(PrintSpec([Segment(0, 100)], preheat_s=0))
+    sim.tick(0.8 + 1)
+    p.runout(0)
+    t = p.tools[0]
+    p.load(0)
+    while t.process.phase != "PRIME":
+        sim.tick(0.1)
+    # The purge's retract left a gap of 8; the prime fills part of it, and the retract after
+    # it has grown it again, though the prime hasn't run yet.
+    lengths = p.model.extruder.lengths
+    gap = 2 * lengths.retract_mm - lengths.prime_mm
+    assert (t.path.gap, t.process.remaining) == (gap, lengths.prime_mm)

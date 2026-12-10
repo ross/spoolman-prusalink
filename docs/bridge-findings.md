@@ -570,8 +570,8 @@ written.
   provisional charge (S4, Q1), and a staged spool was flagged (S9, Q2), as
   in BF10. It took a print started on an empty tool, no poll during the
   load, and then a cancel in the preheat or a declined file whose type the
-  build doesn't know. The simulator's load is 108 mm at 10 mm/s, about
-  11 s, with its waits for the user off by default. A Core One L moves
+  build doesn't know. The simulator's load is 148 mm at 10 mm/s, about
+  15 s, with its waits for the user off by default. A Core One L moves
   40 mm at 6 mm/s, 20 mm at 25 mm/s and the purge at 3 mm/s, then retracts
   8 mm (`standard_feedrates_nextruder.cpp:12-18`). It also reads `BUSY`
   while it heats to the load temperature, waits for the filament to go in

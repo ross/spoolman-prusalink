@@ -8,12 +8,14 @@ a copy differs. A difference on `EXPECTED` is reported but doesn't fail the chec
 
 Each build also carries its preset filaments, its extruder numbers (steps per mm,
 filament change lengths, ramming sequences, the nozzle cleaner's purge, the auto-retract's
-threshold and cold unload, the purge before an unload, and the power-panic resume's
-purge) and what its G-code checks know (the compatibility mode and the `M862.6` feature
-names), which the simulator's models copy. The simulator's `GROUPS` copies every name a
-file's `M862.3` can carry, with its compatibility group, and its `MINIMAL_PURGE_MM` copies
-the shortest purge a load runs. Its `simulator.mmu` copies the MMU3's tool-change and load
-lengths and its ramming, which the MK4, Core One and Core One L builds share.
+threshold and cold unload, the purge before an unload, the power-panic resume's purge,
+and what its first run and its variants do to the high-flow nozzle) and what its G-code
+checks know (the compatibility mode and the `M862.6` feature names), which the
+simulator's models copy, the nozzle per model, as a factory-fresh printer has it.
+The simulator's `GROUPS` copies every name a file's `M862.3` can carry, with its
+compatibility group, and its `MINIMAL_PURGE_MM` copies the shortest purge a load runs. Its
+`simulator.mmu` copies the MMU3's tool-change and load lengths and its ramming, which the
+MK4, Core One and Core One L builds share.
 This module's `MAIN_BOARDS`, which `BOARD_IS` follows, copies each build's main board.
 """
 
@@ -21,7 +23,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from typing import Any
 
 from firmware import read, watch
@@ -221,9 +223,18 @@ class Build:
     panic_purge: CleanerPurge | None
     auto_retract: AutoRetract | None  # None without HAS_AUTO_RETRACT
     unload_purge_mm: float  # what an unload purges before the ramming
+    # The default `nozzle_is_high_flow`: a bitset of the physical tools with a high-flow
+    # nozzle, which doubles a load's purge.
+    high_flow_nozzles: int
     feature_names: frozenset[str]  # the `M862.6` names it knows
     extruders: int | None  # `EXTRUDERS`, read on HAS_MMU2 builds only
     mmu: MmuBuild | None  # read on HAS_MMU2 builds only
+    # What the first run does to `nozzle_is_high_flow`, in order (`read.first_run_high_flow`).
+    first_run_high_flow: tuple[tuple[str, str | int], ...] = ()
+    # The variants `change_extended_printer_type` picks from, and what it does to the
+    # setting, None where it leaves it alone.
+    extended_types: tuple[str, ...] = ()
+    variant_high_flow: read.VariantHighFlow | None = None
 
     @property
     def counters(self) -> bool:
@@ -232,6 +243,27 @@ class Build:
     @property
     def uuids(self) -> bool:
         return "HAS_ANFC" in self.features
+
+    def factory_high_flow(self, member: str | None) -> int:
+        """Return the `nozzle_is_high_flow` bitset of a factory-fresh printer of the model
+        `member` (its `PrinterModel` member) on this build: the default, then the first
+        run's steps, then `change_extended_printer_type` to the model where the build has
+        it as a variant, as the build's type detection or the user's pick does."""
+        bits = self.high_flow_nozzles
+        every = (1 << self.tools) - 1
+
+        def pick(variant: str) -> int:
+            rule = self.variant_high_flow
+            if rule is None:
+                return bits
+            value = rule.when if variant == rule.member else rule.otherwise
+            return every if value == read.ALL_TOOLS else int(value)
+
+        for step, value in self.first_run_high_flow:
+            bits = pick(str(value)) if step == "variant" else int(value)
+        if member in self.extended_types:
+            bits = pick(member)
+        return bits
 
     @property
     def feed_ratio(self) -> float:
@@ -250,6 +282,8 @@ class Firmware:
     aliases: Mapping[str, str]
     minimal_purge_mm: float  # the shortest purge a load runs, on every build
     main_boards: Mapping[str, frozenset[str]]  # by build, the main boards of its images
+    # By type code, its `PrinterModel` member, such as mk4s.
+    members: Mapping[str, str] = field(default_factory=dict)
 
     def groups(self) -> dict[str, str]:
         """Return every name a file's `M862.3` can carry, with its compatibility group.
@@ -300,6 +334,17 @@ def feed_of(features: frozenset[str]) -> str:
     return "direct"
 
 
+def high_flow_of(bits: int, tools: int) -> bool | str:
+    """Return what a build's default `nozzle_is_high_flow` bitset gives its tools, as the
+    simulator's one flag for every tool: True when every tool's bit is set, False when none
+    is, and the high-flow tools' numbers, which the flag can't hold, when only some are."""
+    every = (1 << tools) - 1
+    set_ = bits & every
+    if set_ in (0, every):
+        return set_ == every
+    return "tools " + ", ".join(str(i) for i in range(tools) if set_ >> i & 1)
+
+
 def macros(build: str, features: Mapping[str, frozenset[str]]) -> read.Macros:
     """Return the macro values for `build`; an unknown macro raises KeyError."""
 
@@ -338,6 +383,9 @@ def load(source: Source) -> Firmware:
     advanced_configurations = source.read(read.ADVANCED_FILE)
     ramming_cmake = source.read(read.RAMMING_CMAKE_FILE)
     gcode_info = source.read(read.GCODE_INFO_FILE)
+    store_definition = source.read(read.STORE_DEFINITION_FILE)
+    extended_type = source.read(read.EXTENDED_TYPE_FILE)
+    extended_header = source.read(read.EXTENDED_TYPE_HEADER)
     # Several builds share each of the files below.
     text = functools.cache(source.read)
     builds = {}
@@ -362,6 +410,7 @@ def load(source: Source) -> Firmware:
         retract = None
         if "HAS_AUTO_RETRACT" in has:
             retract = AutoRetract(*read.auto_retract(text(read.AUTO_RETRACT_FILE), values))
+        variants = read.extended_types(extended_header, values)
         extruders = mmu = None
         if "HAS_MMU2" in has:
             extruders = read.extruders(text(configuration), values, configuration)
@@ -379,9 +428,13 @@ def load(source: Source) -> Firmware:
             panic_purge=panic,
             auto_retract=retract,
             unload_purge_mm=read.unload_purge(text(read.PAUSE_FILE), values),
+            high_flow_nozzles=read.high_flow_nozzles(text(read.DEFAULTS_FILE), values),
             feature_names=read.feature_names(gcode_info, values),
             extruders=extruders,
             mmu=mmu,
+            first_run_high_flow=read.first_run_high_flow(store_definition, values),
+            extended_types=variants,
+            variant_high_flow=read.variant_high_flow(extended_type, values) if variants else None,
         )
     return Firmware(
         commit=source.commit,
@@ -392,6 +445,7 @@ def load(source: Source) -> Firmware:
         aliases=read.aliases(source.read(read.ALIASES_FILE)),
         minimal_purge_mm=read.minimal_purge(source.read(read.PAUSE_SETTINGS_FILE)),
         main_boards=main_boards(source.read(read.IMAGES_FILE), read.buddy_boards(options)),
+        members=read.model_members(models_text),
     )
 
 
@@ -543,7 +597,7 @@ def compare(firmware: Firmware, copies: Copies) -> list[Difference]:
 
     built = firmware.built()
     _compare_bridge_models(built, firmware.models, copies, differ)
-    _compare_sim_models(built, firmware.models, copies, differ)
+    _compare_sim_models(built, firmware.models, firmware.members, copies, differ)
     groups = firmware.groups()
     for name in sorted(groups.keys() | copies.sim_groups.keys()):
         fw, copy = groups.get(name, MISSING), copies.sim_groups.get(name, MISSING)
@@ -657,6 +711,7 @@ def _compare_bridge_models(
 def _compare_sim_models(
     built: Mapping[str, Build],
     models: Mapping[str, read.PrinterModel],
+    members: Mapping[str, str],
     copies: Copies,
     differ: Differ,
 ) -> None:
@@ -688,6 +743,9 @@ def _compare_sim_models(
         differ(table, code, None, "power_panic", panic, model.power_panic)
         humans = "HAS_HUMAN_INTERACTIONS" in build.features
         differ(table, code, None, "human_interactions", humans, model.human_interactions)
+        # A factory-fresh printer's, the model's own variant picked (`Build.factory_high_flow`).
+        high_flow = high_flow_of(build.factory_high_flow(members.get(code)), build.tools)
+        differ(table, code, None, "high_flow", high_flow, model.high_flow)
         # Whether vent control is automatic or manual by default isn't a build flag: a
         # `WATCHED` row guards each build's variant table.
         vents = "HAS_CHAMBER_VENTS" in build.features

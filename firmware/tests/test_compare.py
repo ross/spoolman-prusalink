@@ -207,6 +207,66 @@ def test_load_reads_every_builds_auto_retract_and_unload_purge(name, retract, pu
     assert (build.auto_retract, build.unload_purge_mm) == (retract, purge)
 
 
+@pytest.mark.parametrize(
+    ("name", "bits"),
+    [
+        ("MK4", 0),
+        ("MK3.5", 0),
+        ("MINI", 0),
+        ("XL", 0),
+        ("XL_DEV_KIT", 0),
+        ("iX", 1),
+        ("COREONE", 1),
+        ("COREONEL", 1),
+        ("COREONE_INDX", 0xFF),
+        ("COREONEL_INDX", 0xFF),
+    ],
+)
+def test_load_reads_every_builds_high_flow_nozzles(name, bits):
+    assert compare.load(fixtures.FakeSource()).builds[name].high_flow_nozzles == bits
+
+
+# A factory-fresh printer's `nozzle_is_high_flow`, by model, on the fixtures' builds.
+FACTORY_HIGH_FLOW = [
+    ("MK4", "mk4", 1),  # the first run sets it, and the MK4 variant leaves it
+    ("MK4", "mk3_9s", 1),
+    ("MK3.5", "mk3_5", 0),  # the first run picks the MK3.5S, which leaves it
+    ("XL", "xl", 0),  # the first run picks the XLS, and the XL variant clears it
+    ("XL", "xls", 0b11111),  # every one of the five tools
+    ("XL_DEV_KIT", "xl_dev_kit", 0b11111),  # the first run's XLS; no variant of its own
+    ("COREONEL", "coreonel", 1),  # the default
+    ("COREONEL_INDX", "coreonel_indx", 0xFF),
+    ("MINI", "mini", 0),
+]
+
+
+@pytest.mark.parametrize(("name", "member", "bits"), FACTORY_HIGH_FLOW)
+def test_load_derives_a_factory_fresh_printers_high_flow(name, member, bits):
+    build = compare.load(fixtures.FakeSource()).builds[name]
+    assert build.factory_high_flow(member) == bits
+
+
+def test_load_reads_the_model_members():
+    assert compare.load(fixtures.FakeSource()).members["1.4.0"] == "mk4"
+
+
+@pytest.mark.parametrize(
+    ("bits", "tools", "flag"),
+    [
+        (0, 1, False),
+        (1, 1, True),
+        (0xFF, 1, True),
+        (0, 8, False),
+        (0xFF, 8, True),
+        (0b11111, 5, True),
+        (1, 5, "tools 0"),
+        (0b10100, 5, "tools 2, 4"),
+    ],
+)
+def test_high_flow_of(bits, tools, flag):
+    assert compare.high_flow_of(bits, tools) == flag
+
+
 @pytest.mark.parametrize("name", sorted(EXTRUDERS))
 def test_load_reads_the_power_panic_purge_on_indx_only(name):
     # The iX has a nozzle cleaner but isn't a Core One: its resume only wipes.
@@ -519,6 +579,7 @@ def build(name, features, tools, gap_mm, presets):
         panic_purge=None,
         auto_retract=AutoRetract(20.0, True),
         unload_purge_mm=0.0,
+        high_flow_nozzles=0,
         feature_names=INPUT_SHAPER,
         extruders=None,
         mmu=None,
@@ -739,6 +800,53 @@ def test_model_differences():
         # the door table notices the Core One's PPS. A model the simulator lacks has no
         # presets to compare.
         Difference("bridge HT_IDLER_DOOR", None, None, "materials", [], ["PPS"]),
+    ]
+
+
+def test_high_flow_differences():
+    firmware, copies = synthetic()
+    mk4, xl = firmware.builds["MK4"], firmware.builds["XL"]
+    builds = {
+        **firmware.builds,
+        "MK4": replace(mk4, high_flow_nozzles=1),
+        "XL": replace(xl, high_flow_nozzles=0b101),  # some tools: the flag can't say so
+    }
+    firmware = replace(firmware, builds=builds)
+    sim = dict(copies.sim_models)
+    sim["7.1.0"] = replace(sim["7.1.0"], high_flow=True)
+    copies = replace(copies, sim_models=sim)
+    s = "simulator MODELS"
+    assert compare.compare(firmware, copies) == [
+        Difference(s, "1.4.0", None, "high_flow", True, False),
+        Difference(s, "3.1.0", None, "high_flow", "tools 0, 2", False),
+        Difference(s, "7.1.0", None, "high_flow", False, True),
+    ]
+
+
+def test_high_flow_compares_the_factory_fresh_value_per_model():
+    # The MK4's default is none, but its first run sets one; the XL's first run picks a
+    # variant whose high flow the model's own variant then clears.
+    firmware, copies = synthetic()
+    mk4, xl = firmware.builds["MK4"], firmware.builds["XL"]
+    builds = {
+        **firmware.builds,
+        "MK4": replace(mk4, first_run_high_flow=(("set", 1),)),
+        "XL": replace(
+            xl,
+            first_run_high_flow=(("variant", "xls"),),
+            extended_types=("xl", "xls"),
+            variant_high_flow=read.VariantHighFlow("xls", read.ALL_TOOLS, 0),
+        ),
+    }
+    firmware = replace(firmware, builds=builds, members={"1.4.0": "mk4", "3.1.0": "xl"})
+    s = "simulator MODELS"
+    mk4_differs = Difference(s, "1.4.0", None, "high_flow", True, False)
+    assert compare.compare(firmware, copies) == [mk4_differs]
+    # Without the model's member, the XL keeps the first run's XLS nozzles.
+    firmware = replace(firmware, members={"1.4.0": "mk4"})
+    assert compare.compare(firmware, copies) == [
+        mk4_differs,
+        Difference(s, "3.1.0", None, "high_flow", True, False),
     ]
 
 

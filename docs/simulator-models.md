@@ -227,7 +227,7 @@ Paths are in the firmware at `ff61540d4`.
 
 | Fact | Detail | Source |
 | --- | --- | --- |
-| Load lengths | Slow and fast feed, then the purge: Core One and Core One L 40, 20, 40; MK4 and XL 30, 50, 27; iX 40, 45, 40; INDX 15, 25, 25. A high-flow nozzle doubles the purge, except on INDX. | `include/marlin/Configuration_*_adv.h`, `pause.cpp:688-866`, `nozzle_cleaner.cpp:76-92` |
+| Load lengths | Slow and fast feed, then the purge: Core One and Core One L 40, 20, 40; MK4 and XL 30, 50, 27; iX 40, 45, 40; INDX 15, 25, 25. A high-flow nozzle doubles the purge, except on INDX, and a factory-fresh iX, Core One, MK4-family printer, XLS and XL dev kit have one; an MMU load doesn't double. | `include/marlin/Configuration_*_adv.h`, `pause.cpp:688-866`, `nozzle_cleaner.cpp:76-92`, `config_store/defaults.hpp:198-206`, `store_definition.cpp:50-80`, `extended_printer_type.cpp:55`, `mmu2_config.h:61-83` |
 | The purge's end | Most builds retract 8 mm after the purge. The iX purges in 5 mm steps with no retract. INDX runs `G750 E25` once, then the auto-retract. | `pause.cpp:817-888` |
 | Feed ratio | E steps over calibrated E steps: 380/400 on every build but INDX, which is 550/576. | `planner.cpp:2210-2218`, `Configuration_COREONE.h:476-484` |
 | Auto-retract | After an idle load and at the end of a print, a Nextruder's sequence leaves the filament 55 mm retracted, but the tracker's gap stops at 40. The sequence first feeds back whatever the tracker says is retracted, so it starts from a gap of 0 and counts 23 mm: its 8 mm feed, which does leave the nozzle, and 15 mm that never does. When the tracker has lost the distance (the gap at its limit), only the 15 mm counts. The next forward move counts 15 mm more that never left the nozzle. INDX is exact. Off for flexible filament and when the user turns it off. | `standard_ramming_sequence_nextruder.cpp`, `ramming_sequence.cpp`, `mapi/motion.cpp`, `marlin_server.cpp:763-770, 1045-1080`, `pause.cpp:1041-1044` |
@@ -236,8 +236,10 @@ Paths are in the firmware at `ff61540d4`.
 | Nozzle-cleaner sequences | On the iX and INDX, a file under `/usb/macros/nozzle_cleaner/` replaces a built-in sequence, the INDX purges included. The simulator assumes the built-in ones. | `gcode_loader.cpp:24-30, 105-115` |
 
 With the gap full, a Core One L menu load counts 20 mm before the type
-appears and 63 mm after: the 40 mm purge and the auto-retract's 23. That's
-83 mm commanded, 78.85 mm at the 0.95 ratio. The F3 trace will confirm the
+appears and 103 mm after: the 80 mm purge of its default high-flow nozzle and
+the auto-retract's 23. That's 123 mm commanded, 116.85 mm at the 0.95 ratio.
+With a standard nozzle the purge is 40 mm, so the load counts 63 mm after the
+type, 83 mm commanded and 78.85 mm counted. The F3 trace will confirm the
 split.
 
 ### The print preview

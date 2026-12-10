@@ -49,6 +49,7 @@ class Watched:
 # The upstream commit most fingerprints were read at.
 UPSTREAM_7D8BF685 = "7d8bf6858b363c453c0617bceab5e66997d8fc25"
 UPSTREAM_B1043D68 = "b1043d68be188ad27ea72a14e160140e30e589f0"
+UPSTREAM_7D9A6F1E = "7d9a6f1e13e723d64ddd2cb475d33060731418a8"
 
 # The regions the copies come from. Each row's commit is the one its region was last read
 # at, not the last one checked: a region whose text is the same at a newer commit stays as
@@ -485,9 +486,21 @@ WATCHED = (
         "statement",
         "if(tools.virtual_tool.has_value())",
         "SimPrinter._count in simulator/model.py, which leaves an MMU print's start and its"
-        " first tool change uncounted (Mmu.prime in simulator/feed.py)",
+        " first tool change uncounted (Mmu.prime in simulator/feed.py); and that a move"
+        " counts when it's planned, which SimPrinter._plan copies",
         "ecec270c18660d34",
         UPSTREAM_7D8BF685,
+    ),
+    # Move E: with a tool picked, the menu scales E by calibrated over stored steps per mm,
+    # so the tracker counts the mm dialed; with none picked, it sends no E.
+    Watched(
+        "the Move E scaling",
+        "src/gui/screen_menu_move.cpp",
+        "function",
+        "ScreenMenuMove::plan_moves",
+        "SimPrinter._dialed, extrude and retract in simulator/model.py",
+        "84b136b99b31523d",
+        UPSTREAM_7D9A6F1E,
     ),
     # The menu switch, `M709 S1` and `S0`.
     Watched(
@@ -1487,6 +1500,49 @@ WATCHED = (
         "SimTool.clear_type in simulator/tool.py and _read_tag and boot in simulator/model.py",
         "fec1d321e53fff8b",
         UPSTREAM_7D8BF685,
+    ),
+    # When a load's moves count. The tracker counts a move when it's planned ("the counted E
+    # move"); these say when the pause plans each move.
+    Watched(
+        "the pause's E move",
+        "src/marlin_stubs/pause/pause.cpp",
+        "function",
+        "Pause::do_e_move_notify_progress",
+        "LoadStep.planned in simulator/tool.py, and SimPrinter._plan in simulator/model.py:"
+        " one move, planned whole, after a stored auto-retracted distance is fed back"
+        " (PAUSE_MOVES and FEED_BACK_STEP)",
+        "8f733a086b159b59",
+        UPSTREAM_7D9A6F1E,
+    ),
+    Watched(
+        "the load's purge",
+        "src/marlin_stubs/pause/pause.cpp",
+        "function",
+        "Pause::standard_purge_sequence",
+        "SimPrinter._purge_steps in simulator/model.py: the purge as one planned move, then"
+        " the retract planned once it has run",
+        "5c28782f4e9a19c1",
+        UPSTREAM_7D9A6F1E,
+    ),
+    Watched(
+        "the ramming's one pass",
+        "src/feature/ramming/ramming_sequence.cpp",
+        "function",
+        "RammingSequence::execute",
+        "SimPrinter._ram_steps in simulator/model.py: every move planned before any runs"
+        " (with_next)",
+        "630c53b54df4bdf0",
+        UPSTREAM_7D9A6F1E,
+    ),
+    Watched(
+        "the load's end",
+        "src/marlin_stubs/pause/pause.cpp",
+        "function",
+        "Pause::load_finalize_process",
+        "SimPrinter._prime_steps in simulator/model.py: a print's prime and retract planned"
+        " together; and the auto-retract after a load outside a print in _purge_steps",
+        "f6d4fce2255617e0",
+        UPSTREAM_7D9A6F1E,
     ),
 )
 

@@ -80,11 +80,11 @@ async def test_w1_write_after_swap(world: World):
     assert w.material() == (PETG[0], None, None)
     assert w.requests("PUT") == []
 
-    # Idle and different from B: the bridge uploads the sync job. 30 * 0.95 = 28.5 and the
-    # unload's 23 mm ram, 21.85, took the counter to 1050.35; LOADS["8.1.0"], 78.85, on
-    # top: 1129.20, so 1129 - 1050 = 79.
+    # Idle and different from B: the bridge uploads the sync job. The 30 dialed and the
+    # unload's 23 mm ram, 21.85, took the counter to 1051.85; LOADS["8.1.0"], 116.85, on
+    # top: 1168.70, so 1168 - 1051 = 117.
     records = await w.poll()
-    assert w.charged(records, "B") == 79
+    assert w.charged(records, "B") == 117
     puts = w.requests("PUT")
     assert len(puts) == 1 and SYNC_FILE in puts[0].text
     w.advance(1.5)
@@ -483,9 +483,9 @@ async def test_w9_temperature_drift_is_flagged_unless_sync_drift(
 
 # The charge for the load and three 10 mm extrudes. The unload rams 23 first, from 1000:
 # 1021.85. The load's auto-retract rams 23 and leaves the filament 55 mm retracted, so the
-# first extrude feeds 15 past the gap: the extrudes count 15 + 30 = 45 mm. The MK4
-# extruder loads 30 slow + 50 fast, 40 past its 40 mm gap, and purges 27:
-# 1021.85 + (40 + 27 + 23 + 45) * 0.95 = 1150.10, so 1150 - 1021 = 129.
+# first extrude feeds 15 past the gap, at 0.95, before the 30 dialed. The MK4 extruder
+# loads 30 slow + 50 fast, 40 past its 40 mm gap, and purges 27, with the model's standard
+# nozzle: 1021.85 + (40 + 27 + 23 + 15) * 0.95 + 30 = 1151.60, so 1151 - 1021 = 130.
 @pytest.mark.parametrize(
     "model, problem",
     [
@@ -518,6 +518,7 @@ async def test_w10_model_the_bridge_cannot_write(
     w = world
     b = w.spools["B"]
     w.printer.model = model
+    w.printer.high_flow = model.high_flow  # the nozzle a printer of that model has
     records = await w.poll()
     assert len(events(records, "baseline")) == 1
     assert logged_once(caplog, logging.WARNING, f"{problem}; printer writes are off")
@@ -534,7 +535,7 @@ async def test_w10_model_the_bridge_cannot_write(
         w.printer.extrude(0, 10)
         records += await w.poll()
     assert w.requests("PUT") == []
-    assert w.charged(records, "B") == 129
+    assert w.charged(records, "B") == 130
     flag = await w.flag("B")
     assert flag == f"{w.tool_location}: can't write to the printer: {problem}"
     assert logged_once(caplog, logging.WARNING, f"] can't write spool {b} to the printer")
@@ -594,9 +595,9 @@ async def test_w11_tag_is_not_written_back(world: World):
     await w.move("A", w.shelf)
     await w.move("B", w.tool_location)
     records = await w.poll()
-    # The unload rammed 23 from 1000: 1021.85. LOADS["8.1.0"], 78.85, on top: 1100.70, so
-    # 1100 - 1021 = 79.
-    assert event_fields(records, "swap_confirmed") == [{"mm": 79, "from_spool": a, "to_spool": b}]
+    # The unload rammed 23 from 1000: 1021.85. LOADS["8.1.0"], 116.85, on top: 1138.70, so
+    # 1138 - 1021 = 117.
+    assert event_fields(records, "swap_confirmed") == [{"mm": 117, "from_spool": a, "to_spool": b}]
     for _ in range(2):
         await w.poll()
         w.advance(2.0)
@@ -907,12 +908,13 @@ async def test_w10_model_unreadable_until_it_answers(
     w.before_request = no_version
     await write_due(w)
     records = await w.poll()
-    # The counter reads 1129.20: 1000, the 28.5 before the unload, its 23 mm ram, 21.85,
-    # and LOADS["8.1.0"], 78.85; so 1129 - 1050 = 79.
-    assert w.charged(records, "B") == 79
-    # The first 10 mm feed back the load's 55 mm retraction first, 15 past the gap, then
-    # 10 each, times 0.95: (15 + 10) * 0.95 = 23.75 to 1152.95, then 1162.45 and 1171.95.
-    for charged in (23, 10, 9):
+    # The counter reads 1168.70: 1000, the 30 before the unload, its 23 mm ram, 21.85,
+    # and LOADS["8.1.0"], 116.85; so 1168 - 1051 = 117.
+    assert w.charged(records, "B") == 117
+    # The first 10 mm feed back the load's 55 mm retraction first, 15 past the gap at
+    # 0.95, then count the 10 dialed: 15 * 0.95 + 10 = 24.25 to 1192.95, then 1202.95 and
+    # 1212.95.
+    for charged in (24, 10, 10):
         w.advance(1.0)
         w.printer.extrude(0, 10)
         records = await w.poll()
@@ -973,10 +975,10 @@ async def test_w6_sync_job_gone_before_its_name_is_read(
     await w.poll()
     assert [e.text for e in w.requests("GET /api/v1/job")] == ["GET /api/v1/job 204"]
     assert not logged(caplog, logging.WARNING, "read failed")
-    # The unload rammed 23 from 1000, 21.85, and the load counted LOADS["8.1.0"], 78.85:
-    # 1100.70. The sync job found the filament already retracted, so its end counted
+    # The unload rammed 23 from 1000, 21.85, and the load counted LOADS["8.1.0"], 116.85:
+    # 1138.70. The sync job found the filament already retracted, so its end counted
     # nothing. The load left it 55 mm retracted, so the first 5 mm feed 15 past the gap
-    # first: (15 + 5 + 5) * 0.95 = 23.75, so 1124.45 and 1124 - 1100 = 24.
+    # first: 15 * 0.95 + 5 + 5 = 24.25, so 1162.95 and 1162 - 1138 = 24.
     for _ in range(2):
         w.advance(1.0)
         w.printer.extrude(0, 5)
@@ -1010,9 +1012,9 @@ async def test_w9_malformed_color_is_drift(world: World, caplog: pytest.LogCaptu
         data["tools"][0]["material"]["color"] = "#7g737b"
         return Answer(200, data)
 
-    # 10 * 0.95 = 9.5 each, from 1000: 1009.5, 1019 and 1028.5.
+    # 10 each, from 1000: 1010, 1020 and 1030.
     w.before_request = bad_color
-    for charged in (9, 10, 9):
+    for charged in (10, 10, 10):
         w.printer.extrude(0, 10)
         records = await w.poll()
         assert w.charged(records, "A") == charged

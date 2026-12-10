@@ -124,10 +124,12 @@ script/integration --cov=spoolman_prusalink --cov-fail-under=0
 - **Short phases.** The simulator's settings in `conftest.py` make unloads,
   loads, prints and sync jobs take a second or so.
 - **Counts by model.** Each model counts a move only past its retraction gap,
-  times its feed ratio. The printer's counter reads whole millimetres, so a
-  charge is the difference of two whole numbers. `LOADS` in `conftest.py`
+  times its feed ratio. A Move E, `extrude`, is scaled by 1 / the feed
+  ratio first, so it counts the millimetres dialed. The printer's counter
+  reads whole millimetres, so a charge is the difference of two whole
+  numbers. `LOADS` in `conftest.py`
   holds what a load after an unload counts on each model. A Core One L load
-  counts 78.85 mm and leaves the filament 55 mm retracted, so the next feed
+  counts 116.85 mm and leaves the filament 55 mm retracted, so the next feed
   counts 15 mm more than it feeds. A menu unload right after a load counts
   nothing. An unload after a feed rams 23 mm first.
 
@@ -314,7 +316,7 @@ end Status.
 | C3 | `test_counters.py::test_c3_reboot_and_unload_in_one_poll` | Reboot and an unload in the same poll: the reboot is handled first, then the unload. |
 | C4 | `test_counters.py::test_c4_counter_goes_backward` | Counter goes backward within one boot: an anomaly, no charge, and later use charged. |
 | C5 | `test_counters.py::test_c5_extruded_at_unload_out_of_range` | `extruded_at_unload` past the counter: clamped to it, an anomaly, the unload charged. |
-| C6 | `test_counters.py::test_c6_manual_extrude_and_retract` | Extrude and retract from the menu: extrusion charged, a retraction charges nothing. |
+| C6 | `test_counters.py::test_c6_manual_extrude_and_retract` | Move E from the menu: extrusion charged as dialed, a retraction charges nothing. |
 | C7 | `test_counters.py::test_c7_print_through_an_empty_tool_is_reported_lost` | Print through an empty tool: its usage reported lost and a warning logged once. |
 | C7 | `test_counters.py::test_c7_sensors_off_warned_once` | Filament sensors turned off: a warning logged once, and its end once when they're on. |
 | C7 | `test_counters.py::test_c7_tool_reports_no_filament` | Tool reports no filament after a sensor fault: usage held until filament is back. |

@@ -72,7 +72,7 @@ class PrinterConfig:
     firmware: str | None = None
     # How the print preview treats a failed check the printer's settings govern.
     checks: str = Severity.WARN.value
-    high_flow: bool = False
+    high_flow: bool | None = None  # None means the model's default
     auto_retract: bool = True
     sensors: bool = True  # the menu switch for every filament sensor
     tools: tuple[ToolConfig, ...] = (ToolConfig(0),)
@@ -284,7 +284,9 @@ def _printer(entry: object, position: int, control_port: int) -> PrinterConfig:
         port=port,
         firmware=firmware,
         checks=checks,
-        high_flow=_bool(entry.get("high_flow", False), f"{prefix}.high_flow"),
+        high_flow=(
+            _bool(entry["high_flow"], f"{prefix}.high_flow") if "high_flow" in entry else None
+        ),
         auto_retract=auto_retract,
         sensors=sensors,
         tools=tools,

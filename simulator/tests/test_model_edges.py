@@ -474,7 +474,7 @@ def test_each_state_change_is_logged_once():
     run(sim, 3.1)
     p.screen = State.FINISHED  # a screen set directly isn't logged until the next change
     p.load(0, source="preset", name="PLA")
-    run(sim, 40)
+    run(sim, 41)  # 148 mm of load and 253 mm of auto-retract at 10 mm/s
     changes = [e.text for e in sim.events if e.kind == "state"]
     assert changes == ["IDLE -> BUSY", "BUSY -> IDLE", "IDLE -> BUSY", "BUSY -> IDLE"]
 

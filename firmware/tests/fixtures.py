@@ -559,6 +559,108 @@ public:
 };
 """
 
+# defaults.hpp, trimmed. The `#ifdef` stands for the file's others, which the reader
+# leaves alone.
+DEFAULTS_HPP = """\
+#pragma once
+
+namespace config_store_ns::defaults {
+#ifdef DEFAULT_Z_MAX_POS
+    inline constexpr float z_max_pos { DEFAULT_Z_MAX_POS };
+#endif
+
+    inline constexpr uint8_t nozzle_is_hardened {
+#if HAS_INDX()
+        0xFF, // Bitset -> all tools
+#elif PRINTER_IS_PRUSA_iX()
+        1 << 0, // Bitset -> first and only nozzle
+#else
+        0,
+#endif
+    };
+
+    inline constexpr uint8_t nozzle_is_high_flow {
+#if HAS_INDX()
+        0xFF, // Bitset -> all tools
+#elif PRINTER_IS_PRUSA_COREONE() || PRINTER_IS_PRUSA_COREONEL() || PRINTER_IS_PRUSA_iX()
+        1 << 0, // Bitset -> first and only nozzle
+#else
+        0,
+#endif
+    };
+} // namespace config_store_ns::defaults
+"""
+
+# extended_printer_type.cpp, trimmed to the XL's part of `change_extended_printer_type`.
+EXTENDED_PRINTER_TYPE_CPP = """\
+#include <common/extended_printer_type.hpp>
+
+#if HAS_EXTENDED_PRINTER_TYPE()
+
+void change_extended_printer_type(PrinterModel new_model, [[maybe_unused]] ChangeExtendedPrinterTypeMode mode) {
+    auto &store = config_store();
+
+    #if PRINTER_IS_PRUSA_XL()
+    const bool is_xls = (new_model == PrinterModel::xls);
+    {
+        auto transaction = store.get_backend().transaction_guard();
+
+        // XLS ships with HF nozzles, XL did not
+        store.nozzle_is_high_flow.set(is_xls ? ((1 << PhysicalToolIndex::count) - 1) : 0);
+
+        // XLS ships with the nozzle cleaner as well
+        store.nozzle_cleaner_lite_installed.set(is_xls);
+    }
+    #endif
+
+    #if EXTENDED_PRINTER_TYPE_DETERMINES_MOTOR_STEPS()
+    // Reset motor configuration if the printer types have different motors
+    #endif
+}
+
+#endif
+"""  # noqa: E501 (verbatim firmware lines)
+
+# extended_printer_type.hpp, trimmed to the variant tables.
+EXTENDED_PRINTER_TYPE_HPP = """\
+#pragma once
+
+#include <printers.h>
+
+#if PRINTER_IS_PRUSA_MK4()
+    #define HAS_EXTENDED_PRINTER_TYPE()                    1
+
+/// !!! Never change order, never remove items - this is used in config store
+static constexpr std::array extended_printer_type_model {
+    PrinterModel::mk4,
+    PrinterModel::mk4s,
+    PrinterModel::mk3_9,
+    PrinterModel::mk3_9s,
+};
+
+#elif PRINTER_IS_PRUSA_MK3_5()
+    #define HAS_EXTENDED_PRINTER_TYPE()                    1
+
+/// !!! Never change order, never remove items - this is used in config store
+static constexpr std::array extended_printer_type_model {
+    PrinterModel::mk3_5,
+    PrinterModel::mk3_5s,
+};
+
+#elif PRINTER_IS_PRUSA_XL()
+    #define HAS_EXTENDED_PRINTER_TYPE()                    1
+
+/// !!! Never change order, never remove items - this is used in config store
+static constexpr std::array extended_printer_type_model {
+    PrinterModel::xl,
+    PrinterModel::xls,
+};
+
+#else
+    #define HAS_EXTENDED_PRINTER_TYPE() 0
+#endif
+"""
+
 # The configuration excerpts. A backslash at the end of a line here only wraps a long
 # firmware line; one the firmware has is written `\\`.
 
@@ -1922,7 +2024,7 @@ without heating up the nozzle)
 } // namespace buddy
 """
 
-# Three pieces of the file, the last cut out of the middle of a switch.
+# Pieces of the file, one cut out of the middle of a switch.
 PAUSE_CPP = """\
 void Pause::unload_wait_temp_process([[maybe_unused]] Response response) {
     if (!ensureSafeTemperatureNotifyProgress()) {
@@ -2175,7 +2277,153 @@ void Pause::assist_insertion_process([[maybe_unused]] Response response) {
     mapi::extruder_schedule_turning(
         standard_feedrates::extruder(standard_feedrates::Extruder::filament_slow_load, filament::get_type_to_load()), 0.1f);
 }
+
+[[nodiscard]] Pause::StopConditions Pause::do_e_move_notify_progress(const float &length, const feedRate_t &fr_mm_s, StopConditions check_for) {
+#if HAS_AUTO_RETRACT()
+    if (length > 0) {
+        // Deretract before spinning up the progress notifier
+        // It would be tracking the deretract moves, causing erratic progress jumps as the auto_retract resets the E position to the original one at the end
+        auto_retract().maybe_deretract_to_nozzle();
+
+        // Make sure marlin_vars().native_pos is up to date
+        idle(false);
+    }
+#endif
+
+    PauseFsmNotifier N(*this, current_position.e, current_position.e + length, marlin_vars().native_pos[MARLIN_VAR_INDEX_E]);
+
+    mapi::extruder_move(length, fr_mm_s);
+
+    return wait_for_motion_finish_stoppable(check_for);
+}
+
+bool Pause::standard_purge_sequence() {
+    const auto purge_result = do_e_move_notify_progress_hotextrude(
+        settings.purge_length(), standard_feedrates::extruder(standard_feedrates::Extruder::advanced_pause_purge, filament::get_type_to_load()), StopConditions::All);
+
+    if (purge_result == StopConditions::SideFilamentSensorRunout) {
+        set(LoadState::runout_during_load);
+        return false;
+    }
+    // If the user stopped the purge, we need to stop the extruder move
+    if (purge_result == StopConditions::UserStopped) {
+        planner.quick_stop_and_resume();
+    }
+    // Skip retraction if Failed
+    if (purge_result != StopConditions::Failed) {
+        std::ignore = do_e_move_notify_progress_hotextrude(
+            -STANDARD_RETRACT_LENGTH, standard_feedrates::extruder(standard_feedrates::Extruder::retract, filament::get_type_to_load()), StopConditions::UserStopped);
+    }
+
+    return true;
+}
+
+void Pause::load_finalize_process(Response) {
+#if HAS_AUTO_RETRACT()
+    // Only retract from nozzle outside printing
+    if (!marlin_server::is_printing()) {
+        // Needed for progress mapper
+        // The process() of the state should never get called though, because end of this function switches to _finished
+        set(LoadState::auto_retract);
+
+        if (!ensureSafeTemperatureNotifyProgress()) {
+            return;
+        }
+
+        setPhase(PhasesLoadUnload::AutoRetracting);
+        const auto vt = stdext::get_optional<VirtualToolIndex>(VirtualToolIndex::currently_selected());
+        PauseFsmDurationNotifier progress_notifier(*this, vt ? standard_ramming_sequence(StandardRammingSequence::auto_retract, *vt).duration_estimate_ms() : 0);
+        auto_retract().maybe_retract_from_nozzle();
+
+        // Set the state back, just in case
+        set(LoadState::load_finalize);
+    }
+#else
+    if constexpr (false) {
+    }
+#endif
+    // Otherwise prime the nozzle
+    else if (load_type == LoadType::filament_change || load_type == LoadType::filament_stuck) {
+        if (!ensureSafeTemperatureNotifyProgress()) {
+            return;
+        }
+
+        // Feed a little bit of filament to stabilize pressure in nozzle
+
+        const auto filament = filament::get_type_to_load();
+
+        // Last poop after user clicked color - yes
+        plan_e_move(PARK_PAUSE_PRIME_LENGTH, standard_feedrates::extruder(standard_feedrates::Extruder::pause_prime, filament));
+
+        // Retract again, it will be unretracted at the end of unpark
+        if (settings.retract) {
+            plan_e_move(settings.retract, standard_feedrates::extruder(standard_feedrates::Extruder::retract, filament));
+        }
+
+        planner.synchronize();
+        delay(500);
+    }
+
+#if HAS_NOZZLE_CLEANER()
+    {
+        if (!ensureSafeTemperatureNotifyProgress()) {
+            return;
+        }
+
+        // We cant use the regual load_and_execute cause we need to handle user_stop also
+        nozzle_cleaner::load_sequence(nozzle_cleaner::Sequence::clean);
+        setPhase(PhasesLoadUnload::LoadNozzleCleaning);
+        while (!nozzle_cleaner::execute()) {
+            if (planner.draining() || check_user_stop(getResponse())) {
+                set(LoadState::stop);
+                break;
+            }
+            idle(true);
+        }
+
+        if (!marlin_server::is_printing()) {
+            // If not printing, park on the nozzle cleaner planchette
+            mapi::park(mapi::get_parking_position(mapi::ParkPosition::park).without_z_move());
+        }
+    }
+#endif
+
+#if HAS_ANFC()
+    buddy::openprinttag::filament_usage_tracker().flush({
+        .tools = settings.virtual_tool(),
+        .warn_on_failure = false,
+    });
+#endif
+
+    set(LoadState::_finished);
+}
 """  # noqa: E501 (verbatim firmware lines)
+
+# A ramming sequence plans all its moves in one pass.
+RAMMING_SEQUENCE_CPP = """\
+bool RammingSequence::execute(const InterruptCallback &callback) const {
+    // Use default motion parameters for the ramming sequence
+    Temporary_Reset_Motion_Parameters mp_guard;
+
+    const auto &first_step = steps_.front();
+
+    if (first_step.e > 0) {
+        // Undo any retractions before starting the ramming, if the ramming is not a pure retract
+        mapi::fully_deretract(MMM_TO_MMS(first_step.fr_mm_min));
+    }
+
+    for (const auto &step : steps()) {
+        mapi::extruder_move(step.e, MMM_TO_MMS(step.fr_mm_min));
+
+        if (!callback()) {
+            return false;
+        }
+    }
+
+    planner.synchronize();
+    return !planner.draining();
+}
+"""
 
 PRINTER_MODEL_CPP = """\
 constexpr PrinterGCodeCompatibilityReport gcode_compatibility_report_constexpr(const PrinterModelInfo &fw_printer, const PrinterModelInfo &gcode_printer) {
@@ -5626,6 +5874,39 @@ void PrusaToolChanger::persist_last_picked_tool(std::variant<PhysicalToolIndex, 
 }
 """  # noqa: E501 (verbatim firmware lines)
 
+# Move E: the menu scales E by calibrated over stored steps per mm.
+SCREEN_MENU_MOVE_CPP = """\
+void ScreenMenuMove::plan_moves() {
+    const xyze_float_t target_pos { {
+        Item<MI_AXIS_X>().value(),
+        Item<MI_AXIS_Y>().value(),
+        Item<MI_AXIS_Z>().value(),
+        Item<MI_AXIS_E>().value() + e_axis_offset,
+    } };
+
+    if (queued_pos == target_pos) {
+        return;
+    }
+
+    ArrayStringBuilder<MARLIN_MAX_REQUEST> gcode;
+    gcode.append_printf("G123 X%f Y%f Z%f",
+        (double)target_pos.x,
+        (double)target_pos.y,
+        (double)target_pos.z);
+    if (PhysicalToolIndex::currently_selected_opt().has_value()) {
+        // The user enters millimeters of filament; the default steps/mm feed less than commanded, compensate here.
+        // Only here - G-codes and firmware moves stay uncompensated for compatibility with existing G-codes.
+        const float e_gcode = target_pos.e * CALIBRATED_AXIS_STEPS_PER_UNIT_E0 / get_steps_per_unit_e();
+        gcode.append_printf(" E%f", (double)e_gcode);
+    }
+    if (marlin_client::gcode_try(gcode.str()) != marlin_client::GcodeTryResult::Submitted) {
+        return;
+    }
+
+    queued_pos = target_pos;
+}
+"""  # noqa: E501 (verbatim firmware lines)
+
 # The type a filament change reloads when it's given none.
 FILAMENT_TOOLS_CPP = """\
 FilamentType FilamentType::for_tool_heuristic(std::variant<VirtualToolIndex, NoTool> tool) {
@@ -6736,7 +7017,7 @@ UUID_HPP = """\
 static constexpr size_t string_length = size_bytes * 2 + 4;
 """
 
-# Loading a type into a tool.
+# Loading a type into a tool, the first run's settings and the migrations.
 STORE_DEFINITION_CPP = """\
 FilamentType CurrentStore::set_filament_type(VirtualToolIndex virtual_tool, FilamentType value) {
     if (value == PendingAdHocFilamentType {}) {
@@ -6772,6 +7053,54 @@ FilamentType CurrentStore::set_filament_type(VirtualToolIndex virtual_tool, Fila
     return value;
 }
 
+void CurrentStore::perform_config_check() {
+    /// Whether this is the first run of the printer after assembly/factory reset
+    [[maybe_unused]] const bool is_first_run = (config_store_init_result() == InitResult::cold_start);
+
+    // We cannot change a default value of config store items for backwards compatibility reasons.
+    // So this is a place to instead set them to something for new installations
+    if (is_first_run || force_default_hw_config.get()) {
+        force_default_hw_config.set(false);
+
+#if PRINTER_IS_PRUSA_MK4()
+        change_extended_printer_type(PrinterModel::mk4s, ChangeExtendedPrinterTypeMode::config_store_init);
+        hotend_type.set(0, HotendType::stock_with_sock);
+        nozzle_is_high_flow.set(1 << 0); // Bitset -> first and only nozzle
+
+#elif PRINTER_IS_PRUSA_XL()
+        change_extended_printer_type(PrinterModel::xls, ChangeExtendedPrinterTypeMode::config_store_init);
+        extended_printer_type_autodetect.set(true);
+
+#elif PRINTER_IS_PRUSA_MK3_5()
+        change_extended_printer_type(PrinterModel::mk3_5s, ChangeExtendedPrinterTypeMode::config_store_init);
+
+#endif
+
+#if HAS_PRINTER_VARIANT()
+        // The restart-required result can be ignored: this runs at boot, before the planner reads steps/mm.
+        (void)apply_printer_variant_defaults(printer_variant_after_factory_reset);
+#endif
+    }
+
+    // First run -> the config store is empty -> we don't need to do any migrations from older versions
+    if (!is_first_run && config_version.get() != newest_config_version) {
+        perform_config_migrations();
+    }
+
+    config_version.set(newest_config_version);
+}
+
+void CurrentStore::perform_config_migrations() {
+#if PRINTER_IS_PRUSA_MK4()
+    if (should_migrate<1>()) {
+        const auto model = PrinterModelInfo::current().model;
+        if ((model == PrinterModel::mk4s || model == PrinterModel::mk3_9s) && !is_mmu_rework.get()) {
+            // Bitset -> first and only nozzle
+            nozzle_is_high_flow.set(1 << 0);
+        }
+    }
+#endif
+
 #if PRINTER_IS_PRUSA_COREONE()
     if (should_migrate<5>()) {
         // Printers that are upgraded are most likely CoreOne without vent grille lever
@@ -6780,7 +7109,8 @@ FilamentType CurrentStore::set_filament_type(VirtualToolIndex virtual_tool, Fila
         auto_chamber_vent_enabled.set(false);
     }
 #endif
-"""
+}
+"""  # noqa: E501 (verbatim firmware lines)
 
 # `filament_sensor.cpp`, excerpt: what a sensor reads once it's disabled.
 FILAMENT_SENSOR_CPP = """\
@@ -7227,6 +7557,9 @@ FILES = {
     read.FILAMENT_FILE: FILAMENT_HPP,
     read.ALIASES_FILE: DATA_UTILS_CPP,
     read.TRACKER_FILE: TRACKER_HPP,
+    read.DEFAULTS_FILE: DEFAULTS_HPP,
+    read.EXTENDED_TYPE_FILE: EXTENDED_PRINTER_TYPE_CPP,
+    read.EXTENDED_TYPE_HEADER: EXTENDED_PRINTER_TYPE_HPP,
     read.CONFIGURATION_FILE: CONFIGURATION_H,
     read.ADVANCED_FILE: CONFIGURATION_ADV_H,
     read.RAMMING_CMAKE_FILE: RAMMING_CMAKE,
@@ -7249,6 +7582,7 @@ FILES = {
     read.CLEANER_FILE: NOZZLE_CLEANER_CPP,
     read.AUTO_RETRACT_FILE: AUTO_RETRACT_HPP,
     read.PAUSE_FILE: PAUSE_CPP,
+    "src/feature/ramming/ramming_sequence.cpp": RAMMING_SEQUENCE_CPP,
     "src/common/power_panic.cpp": POWER_PANIC_CPP,
     "src/common/printer_model.cpp": PRINTER_MODEL_CPP,
     "src/feature/compatibility_checks/gcode_compatibility.cpp": GCODE_COMPATIBILITY_CPP,
@@ -7297,6 +7631,7 @@ FILES = {
     "lib/Marlin/Marlin/src/module/prusa/toolchanger_indx.cpp": TOOLCHANGER_INDX_CPP,
     "src/common/filament_tools.cpp": FILAMENT_TOOLS_CPP,
     "src/common/print_utils.cpp": PRINT_UTILS_CPP,
+    "src/gui/screen_menu_move.cpp": SCREEN_MENU_MOVE_CPP,
     "src/marlin_stubs/pause/M701_2.cpp": M701_2_CPP,
     "src/common/filament.cpp": FILAMENT_CPP,
     "src/marlin_stubs/M865.cpp": M865_CPP,

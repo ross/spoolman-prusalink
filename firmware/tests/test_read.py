@@ -678,6 +678,270 @@ def test_minimal_purge_fail_closed(text, problem):
         read.minimal_purge(text)
 
 
+@pytest.mark.parametrize(
+    ("values", "bits"),
+    [
+        ({"HAS_INDX": True}, 0xFF),
+        ({"HAS_INDX": False, "PRINTER_IS_PRUSA_COREONE": True}, 1),
+        ({"HAS_INDX": False, "PRINTER_IS_PRUSA_COREONEL": True}, 1),
+        ({"HAS_INDX": False, "PRINTER_IS_PRUSA_iX": True}, 1),
+        ({"HAS_INDX": False}, 0),
+    ],
+)
+def test_high_flow_nozzles(values, bits):
+    names = ("COREONE", "COREONEL", "iX")
+    printers = {f"PRINTER_IS_PRUSA_{n}": False for n in names}
+    assert read.high_flow_nozzles(fixtures.DEFAULTS_HPP, macros(**{**printers, **values})) == bits
+
+
+@pytest.mark.parametrize(
+    ("body", "bits"),
+    [("0", 0), ("3", 3), ("0x0f,", 15), ("1<<2", 4), ("0x1 << 3 ,", 8)],
+)
+def test_high_flow_nozzles_reads_each_form(body, bits):
+    text = f"inline constexpr uint8_t nozzle_is_high_flow {{\n    {body}\n}};\n"
+    assert read.high_flow_nozzles(text, macros()) == bits
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("inline constexpr uint8_t nozzle_is_hardened { 0 };\n", "0 nozzle_is_high_flow"),
+        (
+            "inline constexpr uint8_t nozzle_is_high_flow { 0 };\n" * 2,
+            "2 nozzle_is_high_flow declarations",
+        ),
+        (
+            "#if A()\ninline constexpr uint8_t nozzle_is_high_flow { 0 };\n#endif\n",
+            "nozzle_is_high_flow is declared inside an #if",
+        ),
+        (
+            "inline constexpr uint8_t nozzle_is_high_flow { ALL_TOOLS };\n",
+            r"can't read nozzle_is_high_flow \{ ALL_TOOLS \}",
+        ),
+        (
+            "inline constexpr uint8_t nozzle_is_high_flow {\n#if A()\n1,\n#endif\n};\n",
+            r"can't read nozzle_is_high_flow \{  \}",
+        ),
+        ("inline constexpr uint8_t nozzle_is_high_flow { 1 << 0", "unbalanced braces"),
+    ],
+)
+def test_high_flow_nozzles_fail_closed(text, problem):
+    with pytest.raises(Unreadable, match=rf"{read.DEFAULTS_FILE}: {problem}"):
+        read.high_flow_nozzles(text, macros(A=False))
+
+
+def fixture_macros(build):
+    """A build's macros, as `compare.load` gives them for the fixtures."""
+    return compare.macros(build, read.features(fixtures.OPTIONS_CMAKE, FEATURES))
+
+
+def test_model_members():
+    assert read.model_members(fixtures.MODELS_HPP) == {
+        "1.3.0": "mk3",
+        "1.4.0": "mk4",
+        "2.1.0": "mini",
+        "7.1.0": "coreone",
+    }
+
+
+def test_model_members_fail_closed():
+    with pytest.raises(Unreadable, match=rf"{read.MODELS_FILE}: no printer_model_info array"):
+        read.model_members("int x;")
+
+
+@pytest.mark.parametrize(
+    ("build", "steps"),
+    [
+        ("MK4", (("variant", "mk4s"), ("set", 1))),
+        ("XL", (("variant", "xls"),)),
+        ("XL_DEV_KIT", (("variant", "xls"),)),
+        ("MK3.5", (("variant", "mk3_5s"),)),
+        ("COREONEL", ()),
+        ("MINI", ()),
+    ],
+)
+def test_first_run_high_flow(build, steps):
+    text = fixtures.STORE_DEFINITION_CPP
+    assert read.first_run_high_flow(text, fixture_macros(build)) == steps
+
+
+def first_run(block, after=""):
+    return (
+        "void CurrentStore::perform_config_check() {\n"
+        "    if (is_first_run || force_default_hw_config.get()) {\n"
+        f"{block}\n"
+        "    }\n"
+        f"{after}\n"
+        "}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("void f() {}\n", "0 definitions of CurrentStore::perform_config_check"),
+        (
+            "#if A()\n" + first_run("") + "#endif\n",
+            "CurrentStore::perform_config_check is defined inside an unexpected #if",
+        ),
+        (
+            "void CurrentStore::perform_config_check() {\n}\n",
+            "0 first-run blocks in perform_config_check",
+        ),
+        (
+            first_run("", "    nozzle_is_high_flow.set(1);"),
+            "perform_config_check names the high-flow setting outside its first run",
+        ),
+        (
+            first_run("        nozzle_is_high_flow.set(ALL);"),
+            "can't read 'ALL'",
+        ),
+        (
+            first_run("        set_nozzle_is_high_flow(PhysicalToolIndex(0), true);"),
+            "can't read 'set_nozzle_is_high_flow",
+        ),
+        (
+            "void CurrentStore::perform_config_check() {\n"
+            "#if A()\n"
+            "    if (is_first_run || force_default_hw_config.get()) {\n"
+            "        nozzle_is_high_flow.set(1);\n"
+            "    }\n"
+            "#endif\n"
+            "}\n",
+            "the first-run block in perform_config_check is inside an #if",
+        ),
+        (
+            first_run("        nozzle_is_high_flow.apply([](auto &i) { i.set(0, true); });"),
+            "can't read 'nozzle_is_high_flow.apply",
+        ),
+        (
+            first_run(
+                "        change_extended_printer_type(PrinterModel::xls,"
+                " ChangeExtendedPrinterTypeMode::standard);"
+            ),
+            "can't read 'change_extended_printer_type",
+        ),
+    ],
+)
+def test_first_run_high_flow_fails_closed(text, problem):
+    with pytest.raises(Unreadable, match=rf"{read.STORE_DEFINITION_FILE}: {problem}"):
+        read.first_run_high_flow(text, macros(A=True))
+
+
+def test_first_run_high_flow_keeps_the_order_and_skips_other_builds():
+    block = (
+        "#if A()\n"
+        "        nozzle_is_high_flow.set(0x3);\n"
+        "        change_extended_printer_type(PrinterModel::x,"
+        " ChangeExtendedPrinterTypeMode::config_store_init);\n"
+        "#endif\n"
+    )
+    found = read.first_run_high_flow(first_run(block), macros(A=True))
+    assert found == (("set", 3), ("variant", "x"))
+    assert read.first_run_high_flow(first_run(block), macros(A=False)) == ()
+
+
+@pytest.mark.parametrize(
+    ("build", "rule"),
+    [
+        ("XL", read.VariantHighFlow("xls", read.ALL_TOOLS, 0)),
+        ("XL_DEV_KIT", read.VariantHighFlow("xls", read.ALL_TOOLS, 0)),
+        ("MK4", None),
+        ("MK3.5", None),
+    ],
+)
+def test_variant_high_flow(build, rule):
+    text = fixtures.EXTENDED_PRINTER_TYPE_CPP
+    assert read.variant_high_flow(text, fixture_macros(build)) == rule
+
+
+def variant(body, before=""):
+    return (
+        f"{before}#if HAS_EXTENDED_PRINTER_TYPE()\n"
+        "void change_extended_printer_type(PrinterModel new_model, int mode) {\n"
+        f"{body}\n"
+        "}\n"
+        "#endif\n"
+    )
+
+
+FLAG = "    const bool is_s = (new_model == PrinterModel::s);\n"
+
+
+def test_variant_high_flow_reads_numbers_both_ways():
+    text = variant(FLAG + "    store.nozzle_is_high_flow.set(is_s ? 1 << 0 : 0x2);")
+    assert read.variant_high_flow(text, macros()) == read.VariantHighFlow("s", 1, 2)
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        (
+            "void change_extended_printer_type(PrinterModel m) {}\n",
+            "change_extended_printer_type is defined inside an unexpected #if",
+        ),
+        (
+            variant("", "int nozzle_is_high_flow;\n"),
+            "the high-flow setting is named outside change_extended_printer_type",
+        ),
+        (
+            variant(FLAG + "    store.nozzle_is_high_flow.set(0);\n" * 2),
+            "2 lines name the high-flow setting",
+        ),
+        (variant(FLAG + "    store.nozzle_is_high_flow.set(0);"), "can't read 'store"),
+        (
+            variant(FLAG + "    set_nozzle_is_high_flow(PhysicalToolIndex(0), true);"),
+            "can't read 'set_nozzle_is_high_flow",
+        ),
+        (
+            variant("    store.nozzle_is_high_flow.set(is_s ? 1 : 0);"),
+            "can't read what is_s is",
+        ),
+        (
+            variant(FLAG + "    store.nozzle_is_high_flow.set(is_s ? ALL : 0);"),
+            "can't read 'ALL'",
+        ),
+    ],
+)
+def test_variant_high_flow_fails_closed(text, problem):
+    with pytest.raises(Unreadable, match=rf"{read.EXTENDED_TYPE_FILE}: {problem}"):
+        read.variant_high_flow(text, macros())
+
+
+@pytest.mark.parametrize(
+    ("build", "members"),
+    [
+        ("MK4", ("mk4", "mk4s", "mk3_9", "mk3_9s")),
+        ("MK3.5", ("mk3_5", "mk3_5s")),
+        ("XL", ("xl", "xls")),
+        ("XL_DEV_KIT", ("xl", "xls")),
+        ("COREONE", ()),
+    ],
+)
+def test_extended_types(build, members):
+    text = fixtures.EXTENDED_PRINTER_TYPE_HPP
+    assert read.extended_types(text, fixture_macros(build)) == members
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        (
+            "static constexpr std::array extended_printer_type_model { a };\n",
+            "can't read 'a' in extended_printer_type_model",
+        ),
+        (
+            "static constexpr std::array extended_printer_type_model { PrinterModel::a };\n" * 2,
+            "2 active extended_printer_type_model arrays",
+        ),
+    ],
+)
+def test_extended_types_fail_closed(text, problem):
+    with pytest.raises(Unreadable, match=rf"{read.EXTENDED_TYPE_HEADER}: {problem}"):
+        read.extended_types(text, macros())
+
+
 def test_aliases():
     assert read.aliases(fixtures.DATA_UTILS_CPP) == {"TPU": "FLEX"}
 

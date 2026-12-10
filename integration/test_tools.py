@@ -123,8 +123,8 @@ async def test_t3_swap_on_one_tool_leaves_the_other(world: World):
     assert [(e["tool"], e["event"]) for e in events(records)] == [(1, "swap_staged")]
 
     w.printer.select_tool(TOOL1)  # Move E moves only the picked tool
-    w.printer.extrude(TOOL1, 20)  # 20 * 550 / 576 = 19.10: the counter reads 519
-    # The unload purges 2 and rams 17 first: 19 * 550 / 576 = 18.14, so 537.24.
+    w.printer.extrude(TOOL1, 20)  # counts 20: the counter reads 520
+    # The unload purges 2 and rams 17 first: 19 * 550 / 576 = 18.14, so 538.14.
     await w.unload(TOOL1)
     records = await w.poll()
     assert [(e["tool"], e["event"]) for e in events(records)] == [
@@ -132,10 +132,10 @@ async def test_t3_swap_on_one_tool_leaves_the_other(world: World):
         (1, "swap_committed"),
     ]
     assert event_fields(records, "swap_committed") == [{"from_spool": d, "to_spool": c}]
-    assert w.charged(records, "D") == 37
+    assert w.charged(records, "D") == 38
 
     # No tag reader on an INDX: the load is from the menu's preset. It counts
-    # LOADS["8.10.0"], 43.92, on top of 537.24: 581.16.
+    # LOADS["8.10.0"], 43.92, on top of 538.14: 582.06.
     records = await w.swap_cycle(tool=TOOL1, source="preset", name=ASA[0])
     records += await w.poll()
     assert w.charged(records, "C") == 44
@@ -200,7 +200,7 @@ async def test_t5_tool_the_printer_does_not_report(world: World, caplog: pytest.
         w.printer.extrude(0, 10)
         await w.poll()
     records = w.since(mark)
-    assert w.charged(records, "A") == 28  # 3 * 10 * 550 / 576 = 28.65
+    assert w.charged(records, "A") == 30  # Move E counts the 3 * 10 dialed
     assert charges(records, w.spools["D"]) == []
     assert events(records) == []
     assert [r.getMessage() for r in caplog.records].count(note) == 1
@@ -249,13 +249,13 @@ async def test_t7_reboot_restarts_every_tool(world: World):
     """Reboot on a multi-tool printer: each tool's counter restarts, and nothing is charged."""
     w = world
     await baseline(w)
-    # 10 * 550 / 576 = 9.55 and 20 * 550 / 576 = 19.10. Move E moves only the picked tool.
+    # Move E counts the 10 and 20 dialed, and moves only the picked tool.
     w.printer.select_tool(0)
     w.printer.extrude(0, 10)
     w.printer.select_tool(TOOL1)
     w.printer.extrude(TOOL1, 20)
     records = await w.poll()
-    assert w.charged(records, "A") == 9 and w.charged(records, "D") == 19
+    assert w.charged(records, "A") == 10 and w.charged(records, "D") == 20
 
     old_boot = w.printer.boot_id
     w.printer.reboot()

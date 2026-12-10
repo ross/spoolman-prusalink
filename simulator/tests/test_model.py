@@ -10,6 +10,7 @@ import pytest
 
 from simulator import gcode, model, prusalink, sync
 from simulator.model import (
+    MODELS,
     Busy,
     Invalid,
     JobPhase,
@@ -17,6 +18,7 @@ from simulator.model import (
     PrintSpec,
     Reason,
     Segment,
+    SimPrinter,
     SimTool,
     Simulation,
     State,
@@ -89,40 +91,48 @@ def test_menu_use_dismisses_the_finished_screen():
     assert p.state is State.IDLE
     p.screen = State.STOPPED
     p.load(0, source="preset", name="PETG")
-    sim.tick(40)  # 108 mm of load and 253 mm of auto-retract at 10 mm/s
+    sim.tick(41)  # 148 mm of load and 253 mm of auto-retract at 10 mm/s
     assert p.state is State.IDLE
 
 
 def test_load_runs_its_steps():
-    # A Core One L loads 40 mm slow, 20 mm fast, writes the type, purges 40 mm and
-    # retracts 8, at 10 mm/s.
+    # A Core One L loads 40 mm slow, 20 mm fast, writes the type, purges 80 mm (its
+    # high-flow nozzle doubles the 40) and retracts 8, at 10 mm/s. Each move counts whole
+    # when it's planned, as it starts, and then takes its time (F3).
     sim, p = make()
     p.unload(0)
     run(sim, 3.1)
     base = tool0(p).extruded
     p.load(0, source="preset", name="PETG")
     assert p.state is State.BUSY and tool0(p).process.phase == "SLOW"
-    sim.tick(4.0)  # the slow load fills the 40 mm gap: nothing counted
+    sim.tick(2.0)  # the slow load, planned whole, fills the 40 mm gap: nothing counted
     assert tool0(p).extruded == base and tool0(p).path.gap == 0
+    assert tool0(p).process.phase == "SLOW"
+    sim.tick(2.0)  # the slow load ends, and the fast load counts when it's planned
     assert tool0(p).process.phase == "FAST"
-    sim.tick(1.5)  # 15 of the 20 mm fast load: 15 * 0.95
-    assert tool0(p).extruded == pytest.approx(base + 14.25)
+    assert tool0(p).extruded == pytest.approx(base + 19)
+    sim.tick(1.5)  # 15 of the 20 mm fast load run: nothing more counts
+    assert tool0(p).extruded == pytest.approx(base + 19)
     assert shown(p) is None
-    sim.tick(0.5)  # the fast load ends and the type is written before the purge
+    sim.tick(0.5)  # the fast load ends, the type is written and the purge planned
     assert shown(p) == {"name": "PETG"}
     assert tool0(p).process.phase == "PURGE"
     assert not tool0(p).path.loaded
-    sim.tick(4.0)  # the purge: (20 + 40) * 0.95
-    assert tool0(p).extruded == pytest.approx(base + 57)
+    assert tool0(p).extruded == pytest.approx(base + 95)  # (20 + 80) * 0.95, with the type
+    sim.tick(4.0)  # halfway through the purge: it has all counted
+    assert tool0(p).extruded == pytest.approx(base + 95)
+    assert tool0(p).process.phase == "PURGE"
+    sim.tick(4.0)
     assert tool0(p).process.phase == "RETRACT"
     sim.tick(0.8)  # the retract only grows the gap, to 8
     t = tool0(p)
-    # The auto-retract feeds the tracker's 8 mm back at once (gap 0), then runs its steps.
+    # The auto-retract feeds the tracker's 8 mm back at once (gap 0), then plans its steps
+    # at once: the 8 mm feed and 15 of the 55 mm feed count.
     assert t.process.phase == "RAM" and not t.path.loaded
-    assert t.extruded == pytest.approx(base + 57) and t.path.gap == 0
-    sim.tick(25.3)  # 253 mm of steps: the 8 mm feed and 15 of the 55 mm feed count
+    assert t.extruded == pytest.approx(base + 95 + 23 * 0.95)
+    sim.tick(25.3)  # 253 mm of steps run: nothing more counts
     assert t.path.loaded and t.process is None
-    assert t.extruded == pytest.approx(base + 57 + 23 * 0.95)
+    assert t.extruded == pytest.approx(base + 95 + 23 * 0.95)
     assert (t.path.gap, t.path.gap_valid, t.path.auto_retracted) == (40, False, 55)
     assert p.state is State.IDLE
 
@@ -130,10 +140,10 @@ def test_load_runs_its_steps():
 def test_fresh_load_on_loaded_tool_feeds_under_old_material():
     sim, p = make(slow_load_mm=5, fast_load_mm=5)
     p.load(0, source="preset", name="PETG", purge_mm=10)
-    sim.tick(0.5)  # the gap is 0, so the slow load counts: 5 * 0.95
+    sim.tick(0.25)  # the gap is 0, so the slow load counts whole when planned: 5 * 0.95
     assert shown(p)["name"] == "PLA"
     assert tool0(p).extruded == pytest.approx(4.75)
-    sim.tick(1.0)
+    sim.tick(1.25)
     assert shown(p) == {"name": "PETG"}
 
 
@@ -146,8 +156,9 @@ def test_one_tick_runs_a_whole_load():
     sim.tick(100.0)
     t = tool0(p)
     assert t.path.loaded and t.process is None and p.state is State.IDLE
-    # (20 + 40) past the 40 mm gap, then the auto-retract's 8 + 15: 83 * 0.95.
-    assert t.extruded - base == pytest.approx(78.85)
+    # (20 + 80) past the 40 mm gap, the high-flow purge doubled, then the auto-retract's
+    # 8 + 15: 123 * 0.95.
+    assert t.extruded - base == pytest.approx(116.85)
     assert t.material == Material("ASA", "#de3129", **p.model.preset_temperatures("ASA"))
 
 
@@ -156,13 +167,13 @@ def test_menu_load_clears_color_and_uuid():
     p.unload(0)
     sim.tick(3)
     p.load(0, source="preset", name="PETG")
-    sim.tick(40)
+    sim.tick(41)
     assert tool0(p).material == Material("PETG", adhoc=False, **p.model.preset_temperatures("PETG"))
     assert tool0(p).previous == PLA  # a preset leaves the ad-hoc slot alone
     p.unload(0)
     sim.tick(3)
     p.load(0, source="preset", name="PLA", color="#ff0000")
-    sim.tick(40)
+    sim.tick(41)
     picked = Material("PLA", "#ff0000", **p.model.preset_temperatures("PLA"))
     assert tool0(p).material == picked and tool0(p).previous == picked
 
@@ -172,7 +183,7 @@ def test_runout_reload_restores_a_preset_not_the_adhoc_slot():
     p.unload(0)
     sim.tick(3)
     p.load(0, source="preset", name="PETG")
-    sim.tick(40)
+    sim.tick(41)
     p.start_print(one_segment(100, preheat_s=0))
     sim.tick(0.8 + 1)
     p.runout(0)
@@ -300,9 +311,10 @@ def test_a_tag_with_weights_reports_them_from_after_the_purge():
     sim.tick(60)
     p.extrude(0, 1000)
     used = int(tool0(p).extruded) - int(read)
-    assert used == 986  # the extrusion past the auto-retract's gap, at the feed ratio
-    # 1.27 g/cm3 reads 405.8 here, where the default 1.24 would read 405.9.
-    assert tag()["remaining_weight"] == round(408.8 - used * grams_per_mm, 1) == 405.8
+    # The auto-retract's 23 and the deretract's 15 at the feed ratio, then the 1000 dialed.
+    assert used == 1036
+    # 1.27 g/cm3 reads 405.6 here, where the default 1.24 would read 405.7.
+    assert tag()["remaining_weight"] == round(408.8 - used * grams_per_mm, 1) == 405.6
 
     # The bridge's write starts the type afresh, which drops the tag's link.
     sync.apply(p, gcode.parse('M865 X R N"PETG" L0'))
@@ -476,11 +488,61 @@ def test_extrude_fills_gap_then_counts_and_retract_clamps():
     sim, p = make()
     p.retract(0, 100)
     assert tool0(p).path.gap == 40
-    p.extrude(0, 50)  # 40 refill the gap, (50 - 40) * 0.95 counts
-    assert tool0(p).path.gap == 0 and tool0(p).extruded == pytest.approx(9.5)
+    p.extrude(0, 50)  # 50 / 0.95 commanded: 40 refill the gap, (50 / 0.95 - 40) * 0.95 counts
+    assert tool0(p).path.gap == 0 and tool0(p).extruded == pytest.approx(12)
     p.start_print(PrintSpec([Segment(0, 10)]))
     with pytest.raises(Busy):
         p.extrude(0, 5)
+
+
+# Move E scales by 1 / the feed ratio (`ScreenMenuMove::plan_moves`), so past the gap it
+# counts the mm dialed.
+
+
+@pytest.mark.parametrize("model", ["8.1.0", "8.10.0", "2.1.0"])  # Core One L, INDX, MINI
+def test_move_e_counts_the_mm_dialed(model):
+    sim, p = make(model)
+    p.extrude(0, 20)
+    assert tool0(p).extruded == pytest.approx(20)
+    assert "extrude T0 20 mm: extruded 20" in [e.text for e in sim.events]
+
+
+def test_move_e_on_indx_moves_and_counts_only_the_picked_tool():
+    sim, p = make("8.10.0", [loaded(0), loaded(1)])
+    p.select_tool(1)
+    p.extrude(1, 20)
+    assert (p.tools[0].extruded, p.tools[1].extruded) == (0, pytest.approx(20))
+
+
+def test_move_e_retract_then_feed_counts_as_traced():
+    # F11 on the Core One L: +20 counted 20, -10 counted 0, and +20 counted 10. The -10
+    # commands 10 / 0.95, which the +20's 20 / 0.95 refill before the rest counts.
+    sim, p = make("8.1.0")
+    p.extrude(0, 20)
+    p.retract(0, 10)
+    assert tool0(p).path.gap == pytest.approx(10 / 0.95)
+    assert tool0(p).extruded == pytest.approx(20)
+    assert "retract T0 10 mm: gap 10.5263" in [e.text for e in sim.events]
+    p.extrude(0, 20)
+    assert tool0(p).extruded == pytest.approx(30)
+
+
+@pytest.mark.parametrize("ratio", [0.9, 1.0])
+def test_move_e_follows_the_feed_ratio_setting(ratio):
+    # The setting stands for stored steps per mm, which the menu reads too.
+    sim, p = make("8.1.0", feed_ratio=ratio)
+    p.retract(0, 10)
+    assert tool0(p).path.gap == pytest.approx(10 / ratio)
+    p.extrude(0, 30)
+    assert tool0(p).extruded == pytest.approx(20)
+
+
+def test_move_e_with_a_feed_ratio_of_0_moves_unscaled_and_counts_nothing():
+    sim, p = make("8.1.0", feed_ratio=0)
+    p.retract(0, 10)
+    assert tool0(p).path.gap == 10
+    p.extrude(0, 30)
+    assert tool0(p).path.gap == 0 and tool0(p).extruded == 0
 
 
 # Prints.
@@ -633,12 +695,12 @@ def test_jam_adds_an_extra_purge_on_reload():
     before, fed = tool0(p).extruded, p.job.fed_mm
     p.load(0)
     reload_ends(sim, p)
-    # Past the 40 mm gap: the 20 mm fast load, the 40 mm purge and the 60 mm jam purge,
-    # times 0.95. The retract, prime and retract that follow only move within the gap. The
+    # Past the 40 mm gap: the 20 mm fast load, the 80 mm high-flow purge and the 60 mm jam
+    # purge, times 0.95. The retract, prime and retract that follow only move within the gap. The
     # change ends with its reload, and the tick that ends it prints a little.
     assert p.state is State.PRINTING
     ran = p.job.fed_mm - fed
-    assert tool0(p).extruded == pytest.approx(before + (20 + 40 + 60 + ran) * 0.95)
+    assert tool0(p).extruded == pytest.approx(before + (20 + 80 + 60 + ran) * 0.95)
 
 
 def test_jam_cleared_without_unloading_counts_nothing():
@@ -1471,6 +1533,53 @@ def test_a_snapshot_keeps_the_checks_and_the_question():
     assert p.to_json()["checks"] == "abort"
     assert p.to_json()["job"]["attention"]["fatal"] is True
     assert sim.to_json()["options"]["checks"] == ["ignore", "warn", "abort"]
+
+
+# A factory-fresh printer's nozzle, by model, with the firmware that decides it: the default
+# in `config_store/defaults.hpp`, the first run in `CurrentStore::perform_config_check`
+# (`store_definition.cpp`), and `change_extended_printer_type` to the model's own variant
+# (`extended_printer_type.cpp`).
+DEFAULTS = "defaults.hpp"
+FIRST_RUN = "the MK4 build's first run"
+NOZZLES = {
+    "1.3.5": (False, DEFAULTS),
+    "1.3.6": (False, DEFAULTS),
+    "1.3.9": (True, FIRST_RUN),
+    "1.3.10": (True, FIRST_RUN),
+    "1.4.0": (True, FIRST_RUN),
+    "1.4.1": (True, FIRST_RUN),
+    "2.1.0": (False, DEFAULTS),
+    "3.1.0": (False, "the XL variant clears the first run's XLS"),
+    "3.1.1": (True, "the XLS variant, every tool"),
+    "5.1.0": (True, "the XL build's first run picks the XLS"),
+    "4.1.0": (True, DEFAULTS),
+    "7.1.0": (True, DEFAULTS),
+    "7.2.0": (True, DEFAULTS),
+    "8.1.0": (True, DEFAULTS),
+    "7.10.0": (True, DEFAULTS + ", every tool"),
+    "8.10.0": (True, DEFAULTS + ", every tool"),
+}
+
+
+def test_every_model_s_nozzle_is_listed():
+    assert NOZZLES.keys() == MODELS.keys()
+
+
+@pytest.mark.parametrize("code", NOZZLES, ids=lambda c: f"{c}: {NOZZLES[c][1]}")
+def test_a_printer_s_nozzle_defaults_to_its_model_s(code):
+    flag = NOZZLES[code][0]
+    printer = SimPrinter("p", 8001, "k", MODELS[code])
+    assert printer.high_flow is flag is MODELS[code].high_flow
+    assert printer.to_json()["high_flow"] is flag
+
+
+@pytest.mark.parametrize(("code", "flag"), [("8.1.0", False), ("1.4.1", True)])
+def test_an_explicit_nozzle_overrides_the_model_and_a_snapshot_keeps_it(code, flag):
+    sim = Simulation()
+    sim.add(SimPrinter("p", 8001, "k", MODELS[code], high_flow=flag))
+    other = Simulation()
+    other.restore(json.loads(json.dumps(sim.snapshot())))
+    assert sim.printers["p"].high_flow is flag and other.printers["p"].high_flow is flag
 
 
 def test_a_running_job_logs_its_checks_and_skips_other_lines():

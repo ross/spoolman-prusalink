@@ -70,16 +70,16 @@ async def test_m1_spoolman_unreachable(world: World, caplog: pytest.LogCaptureFi
     # Back: one poll logs it and charges everything since in one charge.
     faults.restore()
     records = await w.poll()
-    assert [r["use_length"] for r in charges(records)] == [57.0]  # 3 * 20 * 0.95
+    assert [r["use_length"] for r in charges(records)] == [60.0]  # Move E counts 3 * 20
     assert logged_once(caplog, logging.WARNING, "Spoolman reachable again")
 
     # A charge Spoolman fails with a 503 stays queued.
     caplog.clear()
     faults.answer("PUT", use_path(a), 503)
-    w.printer.extrude(0, 30)  # 28.5 more: 1085.5
+    w.printer.extrude(0, 30)  # 30 more: 1090
     records = await w.poll()
     assert charges(records) == []
-    assert [r.use_length for r in w.bridge.state.outbox] == [28.0]
+    assert [r.use_length for r in w.bridge.state.outbox] == [30.0]
     assert logged(
         caplog, logging.WARNING, f"charge to spool {a} failed (503 Service Unavailable for PUT"
     )
@@ -89,21 +89,21 @@ async def test_m1_spoolman_unreachable(world: World, caplog: pytest.LogCaptureFi
     for _ in range(3):
         w.printer.extrude(0, 10)
         assert await w.poll() == []
-    assert [r.use_length for r in w.bridge.state.outbox] == [28.0]
+    assert [r.use_length for r in w.bridge.state.outbox] == [30.0]
     assert count(caplog, logging.WARNING, f"charge to spool {a} failed") == 2
 
     # Back: the queued charge goes first, then everything since, once each.
     faults.restore()
     records = await w.poll()
-    # The queued 28, then 1114 - 1085: three times 10 * 0.95 from 1085.5.
-    assert [r["use_length"] for r in charges(records)] == [28.0, 29.0]
+    # The queued 30, then 1120 - 1090: three times 10.
+    assert [r["use_length"] for r in charges(records)] == [30.0, 30.0]
     assert len(w.bridge.state.outbox) == 0
     assert logged_once(caplog, logging.WARNING, "sent 1 queued charge(s)")
     await w.poll()
     assert logged_once(caplog, logging.WARNING, "sent ")
-    # Every millimetre was charged once: three charges reached Spoolman, for all 114 mm,
+    # Every millimetre was charged once: three charges reached Spoolman, for all 120 mm,
     # and the queued one was tried once a poll while Spoolman was down.
-    assert w.charged(w.since(0), "A") == 57 + 28 + 29 == w.counter - 1000
+    assert w.charged(w.since(0), "A") == 60 + 30 + 30 == w.counter - 1000
     sent = [r for r in faults.requests if r.startswith(f"PUT {use_path(a)} ")]
     down = ["unreachable"] * 3
     assert [r.rsplit(" ", 1)[1] for r in sent] == ["200", "503", *down, "200", "200"]
@@ -117,19 +117,19 @@ async def test_m2_rejected_charge_is_dropped(world: World, caplog: pytest.LogCap
     await baseline(w)
 
     w.spoolman_faults.answer("PUT", use_path(a), 422, {"detail": "no such filament"})
-    w.printer.extrude(0, 50)  # 50 * 0.95 = 47.5: the counter reads 1047
+    w.printer.extrude(0, 50)  # Move E counts 50: the counter reads 1050
     records = await w.poll()
     assert charges(records) == []
     failed = [r for r in records if "failed" in r]
-    assert [(r["spool_id"], r["use_length"], r["failed"]) for r in failed] == [(a, 47.0, "422")]
+    assert [(r["spool_id"], r["use_length"], r["failed"]) for r in failed] == [(a, 50.0, "422")]
     assert len(w.bridge.state.outbox) == 0
-    msg = f"Spoolman rejected a +47 mm charge to spool {a} (422 "
+    msg = f"Spoolman rejected a +50 mm charge to spool {a} (422 "
     assert logged_once(caplog, logging.ERROR, msg)
     assert await w.used("A") == 0
 
-    w.printer.extrude(0, 20)  # 19 more: 1066.5
+    w.printer.extrude(0, 20)  # 20 more: 1070
     records = await w.poll()
-    assert [r["use_length"] for r in charges(records)] == [19.0]
+    assert [r["use_length"] for r in charges(records)] == [20.0]
     assert await w.used("A") > 0
     assert logged_once(caplog, logging.ERROR, "Spoolman rejected")
 
@@ -141,7 +141,7 @@ async def test_m3_deleted_active_spool_holds_usage(world: World, caplog: pytest.
     a, b = w.spools["A"], w.spools["B"]
     await baseline(w)
 
-    w.printer.extrude(0, 20)  # 20 * 0.95 = 19
+    w.printer.extrude(0, 20)  # Move E counts 20
     await delete_spool(w.spoolman.client, a)
     records = await w.poll()
     tool = w.bridge.printers[0].tools[0]
@@ -152,23 +152,23 @@ async def test_m3_deleted_active_spool_holds_usage(world: World, caplog: pytest.
     assert logged_once(caplog, logging.WARNING, found)
 
     # Usage goes on being held, through an unload, and the warning isn't repeated.
-    w.printer.extrude(0, 30)  # 28.5 more: 1047.5
+    w.printer.extrude(0, 30)  # 30 more: 1050
     await w.poll()
-    await w.unload()  # The unload rams 23 * 0.95 = 21.85 more: 1069.35.
+    await w.unload()  # The unload rams 23 * 0.95 = 21.85 more: 1071.85.
     await w.poll()
     assert logged_once(caplog, logging.WARNING, found)
-    assert w.bridge.printers[0].tools[0].held_mm == 69
+    assert w.bridge.printers[0].tools[0].held_mm == 71
 
     # B moved in and loaded: it becomes active and takes the held usage, then its load.
     await w.move("B", w.tool_location)
     records = await w.poll()
     records += await w.swap_cycle(poll_every=0.3, source="tag", name=PETG[0], color=PETG[1])
     records += await w.poll()
-    charged = HeldCharged(spool=b, mm=69, deleted_spool=a).message
-    assert event_fields(records, "held_charged") == [{"spool": b, "mm": 69, "deleted_spool": a}]
+    charged = HeldCharged(spool=b, mm=71, deleted_spool=a).message
+    assert event_fields(records, "held_charged") == [{"spool": b, "mm": 71, "deleted_spool": a}]
     assert logged_once(caplog, logging.INFO, charged)
-    # LOADS["8.1.0"], 78.85, on top of 1069.35: 1148.2. 69 + 1148 - 1069 = 148.
-    assert w.charged(records, "B") == 148
+    # LOADS["8.1.0"], 116.85, on top of 1071.85: 1188.70. 71 + 1188 - 1071 = 188.
+    assert w.charged(records, "B") == 188
     tool = w.bridge.printers[0].tools[0]
     assert tool.active == b and tool.deleted_spool is None and tool.held_mm == 0
     assert logged_once(caplog, logging.WARNING, found)
@@ -187,16 +187,16 @@ async def test_m3_charge_to_deleted_spool_is_held(world: World, caplog: pytest.L
 
     # The charge is queued by a poll that fails to send it, then A is deleted.
     w.spoolman_faults.answer("PUT", use_path(a), 503)
-    w.printer.extrude(0, 40)  # 40 * 0.95 = 38
+    w.printer.extrude(0, 40)  # Move E counts 40
     await w.poll()
-    assert [r.use_length for r in w.bridge.state.outbox] == [38.0]
+    assert [r.use_length for r in w.bridge.state.outbox] == [40.0]
     await delete_spool(w.spoolman.client, a)
     records = await w.poll()
     held = [r for r in records if r.get("held")]
-    assert [(r["spool_id"], r["use_length"], r["failed"]) for r in held] == [(a, 38.0, "404")]
+    assert [(r["spool_id"], r["use_length"], r["failed"]) for r in held] == [(a, 40.0, "404")]
     assert charges(records) == []
     tool = w.bridge.printers[0].tools[0]
-    assert tool.active is None and tool.deleted_spool == a and tool.held_mm == 38
+    assert tool.active is None and tool.deleted_spool == a and tool.held_mm == 40
     found = f"[{w.tool_location}] spool {a} was deleted in Spoolman; holding its usage"
     assert logged_once(caplog, logging.WARNING, found)
     assert not logged(caplog, logging.ERROR, "Spoolman rejected")
@@ -206,7 +206,7 @@ async def test_m3_charge_to_deleted_spool_is_held(world: World, caplog: pytest.L
     # The next spool moved into the location takes it.
     await w.move("C", w.tool_location)
     records = await w.poll()
-    assert w.charged(records, "C") == 38
+    assert w.charged(records, "C") == 40
     assert logged_once(caplog, logging.WARNING, found)
 
 
@@ -233,16 +233,16 @@ async def test_m3_404_for_a_spool_no_longer_active_is_dropped(
         return None
 
     w.spoolman_faults.hook = delete_first
-    w.printer.extrude(0, 30)  # 30 * 0.95 = 28.5
-    await w.unload()  # The unload rams 23 * 0.95 = 21.85 more: 1050.35.
+    w.printer.extrude(0, 30)  # Move E counts 30
+    await w.unload()  # The unload rams 23 * 0.95 = 21.85 more: 1051.85.
     records = await w.poll()
     assert deleted
     assert len(events(records, "swap_committed")) == 1
     failed = [r for r in records if "failed" in r]
-    assert [(r["spool_id"], r["use_length"], r["failed"]) for r in failed] == [(a, 50.0, "404")]
+    assert [(r["spool_id"], r["use_length"], r["failed"]) for r in failed] == [(a, 51.0, "404")]
     assert not failed[0].get("held")
     assert charges(records) == []
-    msg = f"Spoolman rejected a +50 mm charge to spool {a} (404 "
+    msg = f"Spoolman rejected a +51 mm charge to spool {a} (404 "
     assert logged_once(caplog, logging.ERROR, msg)
     tool = w.bridge.printers[0].tools[0]
     assert tool.active == b and tool.deleted_spool is None and tool.held_mm == 0
@@ -252,8 +252,8 @@ async def test_m3_404_for_a_spool_no_longer_active_is_dropped(
     w.spoolman_faults.hook = None
     records = await w.swap_cycle(poll_every=0.3, source="tag", name=PETG[0], color=PETG[1])
     records += await w.poll()
-    # LOADS["8.1.0"], 78.85, on top of 1050.35: 1129.2.
-    assert w.charged(records, "B") == 79
+    # LOADS["8.1.0"], 116.85, on top of 1051.85: 1168.70.
+    assert w.charged(records, "B") == 117
     assert events(records, "held_charged") == []
 
 
@@ -266,25 +266,25 @@ async def test_m3_deleted_during_an_unconfirmed_swap(world: World):
 
     # S2: A unloaded and a spool loaded with no Spoolman change. The load is charged to A
     # as the swap's usage.
-    w.printer.extrude(0, 30)  # 30 * 0.95 = 28.5
-    await w.unload()  # The unload rams 23 * 0.95 = 21.85 more: 1050.35.
+    w.printer.extrude(0, 30)  # Move E counts 30
+    await w.unload()  # The unload rams 23 * 0.95 = 21.85 more: 1051.85.
     records = await w.poll()
     assert len(events(records, "swap_unconfirmed")) == 1
     records = await w.swap_cycle(poll_every=0.3, source="tag", name=PETG[0], color=PETG[1])
     records += await w.poll()
-    # LOADS["8.1.0"], 78.85, on top of 1050.35: 1129.2.
-    assert w.charged(records, "A") == 79
+    # LOADS["8.1.0"], 116.85, on top of 1051.85: 1168.70.
+    assert w.charged(records, "A") == 117
 
     # The next charge to A fails with 503 over two polls; the second doesn't get past it.
-    # The 20 mm first feed the load's 55 mm retraction back into the 40 mm gap:
-    # (15 + 20) * 0.95 = 33.25 on top of 1129.2: 1162.45.
+    # The 20 mm Move E first feeds the load's 55 mm retraction back into the 40 mm gap,
+    # 15 * 0.95 = 14.25, then counts its 20: 34.25 on top of 1168.70, 1202.95.
     faults.answer("PUT", use_path(a), 503, times=None)
     w.printer.extrude(0, 20)
     await w.poll()
     await w.poll()
-    assert [r.use_length for r in w.bridge.state.outbox] == [33.0]
+    assert [r.use_length for r in w.bridge.state.outbox] == [34.0]
     tool = w.bridge.printers[0].tools[0]
-    assert tool.swap is not None and tool.swap.mm == 79 + 33
+    assert tool.swap is not None and tool.swap.mm == 117 + 34
 
     # A is deleted: the queued charge 404s, and the swap's usage is held, the queued
     # part once.
@@ -292,10 +292,10 @@ async def test_m3_deleted_during_an_unconfirmed_swap(world: World):
     faults.restore()
     records = await w.poll()
     held = [r for r in records if r.get("held")]
-    assert [(r["spool_id"], r["use_length"], r["failed"]) for r in held] == [(a, 33.0, "404")]
+    assert [(r["spool_id"], r["use_length"], r["failed"]) for r in held] == [(a, 34.0, "404")]
     tool = w.bridge.printers[0].tools[0]
     assert tool.active is None and tool.deleted_spool == a and tool.swap is None
-    assert tool.held_mm == 79 + 33
+    assert tool.held_mm == 117 + 34
 
 
 async def test_m3_staged_spool_takes_held_usage_at_print_start(
@@ -313,11 +313,11 @@ async def test_m3_staged_spool_takes_held_usage_at_print_start(
     assert len(events(records, "swap_staged")) == 1
 
     await delete_spool(w.spoolman.client, a)
-    w.printer.extrude(0, 20)  # 20 * 0.95 = 19
+    w.printer.extrude(0, 20)  # Move E counts 20
     records = await w.poll()
     tool = w.bridge.printers[0].tools[0]
     assert tool.active is None and tool.deleted_spool == a and tool.assigned == b
-    assert tool.held_mm == 19
+    assert tool.held_mm == 20
     assert charges(records) == []
     flag = await w.flag("B")
     assert flag is not None and f"because spool {a} was deleted" in flag
@@ -346,15 +346,15 @@ async def test_m3_unload_with_no_poll_after_the_extrusion(world: World):
     tool = w.bridge.printers[0].tools[0]
     assert tool.deleted_spool == a and tool.held_mm == 0
 
-    w.printer.extrude(0, 20)  # 20 * 0.95 = 19
-    await w.unload()  # The unload rams 23 * 0.95 = 21.85 more: 1040.85.
+    w.printer.extrude(0, 20)  # Move E counts 20
+    await w.unload()  # The unload rams 23 * 0.95 = 21.85 more: 1041.85.
     records = await w.poll()
     assert event_fields(records, "unload") == [
-        {"unloads": 1, "mm": 40, "spool": None, "deleted_spool": a}
+        {"unloads": 1, "mm": 41, "spool": None, "deleted_spool": a}
     ]
     assert charges(records) == []
     tool = w.bridge.printers[0].tools[0]
-    assert tool.deleted_spool == a and tool.held_mm == 40
+    assert tool.deleted_spool == a and tool.held_mm == 41
 
 
 async def test_m3_delete_and_recreate(world: World, caplog: pytest.LogCaptureFixture):
@@ -367,21 +367,21 @@ async def test_m3_delete_and_recreate(world: World, caplog: pytest.LogCaptureFix
     await w.move("B", w.tool_location)
     await w.poll()
     await delete_spool(w.spoolman.client, a)
-    w.printer.extrude(0, 20)  # 20 * 0.95 = 19
+    w.printer.extrude(0, 20)  # Move E counts 20
     records = await w.poll()
     tool = w.bridge.printers[0].tools[0]
-    assert tool.active is None and tool.deleted_spool == a and tool.held_mm == 19
+    assert tool.active is None and tool.deleted_spool == a and tool.held_mm == 20
     assert events(records, "correction") == []
 
     # B stands for A re-created: the user gives it the UUID the printer reports.
     await set_extra_text(w.spoolman.client, b, UUID_FIELD, w.uuids["A"])
-    w.printer.extrude(0, 10)  # 9.5 more: 1028.5
+    w.printer.extrude(0, 10)  # 10 more: 1030
     records = await w.poll()
     assert event_fields(records, "correction") == [
         {"spool": b, "from_spool": None, "moved": None, "since": None}
     ]
-    assert event_fields(records, "held_charged") == [{"spool": b, "mm": 19, "deleted_spool": a}]
-    assert w.charged(records, "B") == 19 + 9
+    assert event_fields(records, "held_charged") == [{"spool": b, "mm": 20, "deleted_spool": a}]
+    assert w.charged(records, "B") == 20 + 10
     tool = w.bridge.printers[0].tools[0]
     assert tool.active == b and tool.deleted_spool is None and tool.held_mm == 0
     # The printer shows A's PLA under that UUID, so B's PETG is written, keeping the UUID.
@@ -404,7 +404,7 @@ async def test_m3a_archived_active_spool(world: World, caplog: pytest.LogCapture
         w.printer.extrude(0, 10)
         await w.poll()
     records = w.since(mark)
-    assert w.charged(records, "A") == 28  # 3 * 10 * 0.95 = 28.5
+    assert w.charged(records, "A") == 30  # Move E counts 3 * 10
     assert all(r["grams"] for r in charges(records, a))  # From the archived spool (#56).
     assert await w.used("A") > 0
     assert w.bridge.printers[0].tools[0].active == a
@@ -415,7 +415,7 @@ async def test_m3a_archived_active_spool(world: World, caplog: pytest.LogCapture
     assert logged_once(caplog, logging.INFO, f"set flag on spool {a}")
 
     # The unload ends it: the flag clears and usage is held for the next spool assigned.
-    # The unload rams 23 * 0.95 = 21.85 first, charged to A: 1050.35.
+    # The unload rams 23 * 0.95 = 21.85 first, charged to A: 1051.85.
     await w.unload()
     records = await w.poll()
     assert [e["event"] for e in events(records)] == ["unload", "unloaded_unassigned"]
@@ -426,9 +426,9 @@ async def test_m3a_archived_active_spool(world: World, caplog: pytest.LogCapture
     assert charges(records) == []
     await w.move("B", w.tool_location)
     records = await w.poll()
-    # LOADS["8.1.0"], 78.85, on top of 1050.35: 1129.2.
-    assert w.charged(records, "B") == 79
-    assert w.charged(w.since(mark), "A") == 50
+    # LOADS["8.1.0"], 116.85, on top of 1051.85: 1168.70.
+    assert w.charged(records, "B") == 117
+    assert w.charged(w.since(mark), "A") == 51
     assert logged_once(caplog, logging.WARNING, found)
 
 
@@ -451,11 +451,11 @@ async def test_m4_location_renamed(world: World, caplog: pytest.LogCaptureFixtur
     assert event_fields(records) == [
         {"event": "active_unassigned", "spool": a, "staged_left": False}
     ]
-    assert w.charged(records, "A") == 19  # 2 * 10 * 0.95
+    assert w.charged(records, "A") == 20  # Move E counts 2 * 10
     assert w.bridge.printers[0].tools[0].active == a
 
     # At the unload A stops being active, and the load after it is held. The unload rams
-    # 23 * 0.95 = 21.85 first, charged to A: 1040.85.
+    # 23 * 0.95 = 21.85 first, charged to A: 1041.85.
     await w.unload()
     records = await w.poll()
     assert event_fields(records, "unloaded_unassigned") == [{"spool": a}]
@@ -468,9 +468,9 @@ async def test_m4_location_renamed(world: World, caplog: pytest.LogCaptureFixtur
     # A spool moved into the location (by its old name, as configured) takes the hold.
     await w.move("B", w.tool_location)
     records = await w.poll()
-    # LOADS["8.1.0"], 78.85, on top of 1040.85: 1119.7.
-    assert w.charged(records, "B") == 79
-    assert w.charged(w.since(mark), "A") == 40
+    # LOADS["8.1.0"], 116.85, on top of 1041.85: 1158.70.
+    assert w.charged(records, "B") == 117
+    assert w.charged(w.since(mark), "A") == 41
     assert await w.spoolman.location(a) == renamed
 
 
@@ -488,7 +488,7 @@ async def test_m5_spool_used_past_empty(world: World, caplog: pytest.LogCaptureF
         w.printer.extrude(0, 1000)
         await w.poll()
     records = w.since(mark)
-    assert [r["use_length"] for r in charges(records, a)] == [950.0] * 4  # 1000 * 0.95
+    assert [r["use_length"] for r in charges(records, a)] == [1000.0] * 4  # Move E counts 1000
     assert await w.used("A") > 1010
     negative = f"spool {a} shows -"
     assert logged_once(caplog, logging.INFO, negative)
@@ -576,18 +576,18 @@ async def test_m7_density_edit_applies_to_later_charges(world: World):
     a = w.spools["A"]
     await baseline(w)
 
-    w.printer.extrude(0, 1000)  # 1000 * 0.95 = 950
+    w.printer.extrude(0, 1000)  # Move E counts 1000
     first = charges(await w.poll(), a)
     before = await w.used("A")
-    assert [r["use_length"] for r in first] == [950.0]
+    assert [r["use_length"] for r in first] == [1000.0]
     assert before == pytest.approx(first[0]["grams"], abs=0.01)
 
-    # Twice the density: the next 950 mm weigh twice as much, and the first stay as they were.
+    # Twice the density: the next 1000 mm weigh twice as much, and the first stay as they were.
     await w.spoolman.edit_filament(a, density=2.48)
     assert await w.used("A") == pytest.approx(before)
     w.printer.extrude(0, 1000)
     second = charges(await w.poll(), a)
-    assert [r["use_length"] for r in second] == [950.0]
+    assert [r["use_length"] for r in second] == [1000.0]
     assert second[0]["grams"] == pytest.approx(2 * first[0]["grams"], abs=0.01)
     assert await w.used("A") == pytest.approx(3 * before, abs=0.01)
 
@@ -596,7 +596,7 @@ async def test_m7_density_edit_applies_to_later_charges(world: World):
     w.spoolman_faults.answer("PUT", use_path(a), 503)
     w.printer.extrude(0, 1000)
     await w.poll()
-    assert [r.use_length for r in w.bridge.state.outbox] == [950.0]
+    assert [r.use_length for r in w.bridge.state.outbox] == [1000.0]
     await w.spoolman.edit_filament(a, density=3.72)
     w.spoolman_faults.restore()
     await w.poll()
@@ -637,7 +637,7 @@ async def test_m1_spool_list_fails(
     # It answers properly again: one line says so, and the usage since goes in one charge.
     faults.restore()
     records = await w.poll()
-    assert [r["use_length"] for r in charges(records)] == [57.0]  # 3 * 20 * 0.95
+    assert [r["use_length"] for r in charges(records)] == [60.0]  # Move E counts 3 * 20
     await w.poll()
     assert logged_once(caplog, logging.WARNING, "Spoolman reads working again after")
     assert logged_once(caplog, logging.WARNING, failed)
@@ -663,7 +663,7 @@ async def test_m3_lookup_of_a_missing_spool_fails(
         w.printer.extrude(0, 10)
         await w.poll()
     records = w.since(mark)
-    assert w.charged(records, "A") == 28  # 3 * 10 * 0.95 = 28.5
+    assert w.charged(records, "A") == 30  # Move E counts 3 * 10
     assert w.bridge.printers[0].tools[0].active == a
     cant = f"[{w.tool_location}] can't look up spool {a}, which is missing from Spoolman's list"
     assert logged_once(caplog, logging.WARNING, cant)
@@ -688,7 +688,7 @@ async def test_m3_lookup_of_a_missing_spool_fails(
             await w.poll()
         assert logged_once(caplog, logging.INFO, f"spool {a} no longer needs looking up")
         assert faults.requests.count(f"GET /api/v1/spool/{a} 500") == 3
-    assert w.charged(w.since(mark), "A") == 47  # 5 * 10 * 0.95 = 47.5
+    assert w.charged(w.since(mark), "A") == 50  # Move E counts 5 * 10
     assert logged_once(caplog, logging.WARNING, cant)
 
 
@@ -799,18 +799,18 @@ async def test_m2_charge_accepted_with_an_unreadable_reply(
         return None
 
     w.spoolman_faults.hook = unreadable
-    w.printer.extrude(0, 50)  # 50 * 0.95 = 47.5
+    w.printer.extrude(0, 50)  # Move E counts 50
     records = await w.poll()
-    assert [r["use_length"] for r in charges(records, a)] == [47.0]
+    assert [r["use_length"] for r in charges(records, a)] == [50.0]
     assert len(w.bridge.state.outbox) == 0
     used = await w.used("A")
     assert used == pytest.approx(charges(records, a)[0]["grams"], abs=0.01)
 
     # The next charge goes on its own: the first isn't sent again.
     w.spoolman_faults.hook = None
-    w.printer.extrude(0, 20)  # 19 more: 1066.5
+    w.printer.extrude(0, 20)  # 20 more: 1070
     records = await w.poll()
-    assert [r["use_length"] for r in charges(records, a)] == [19.0]
+    assert [r["use_length"] for r in charges(records, a)] == [20.0]
     assert await w.used("A") == pytest.approx(used + charges(records, a)[0]["grams"], abs=0.01)
     assert not any(r.levelno >= logging.WARNING for r in caplog.records)
 
@@ -948,9 +948,9 @@ async def test_m3_staged_spool_flag_and_unload(world: World, caplog: pytest.LogC
     assert len(events(records, "swap_staged")) == 1
 
     await delete_spool(w.spoolman.client, a)
-    w.printer.extrude(0, 20)  # 20 * 0.95 = 19
+    w.printer.extrude(0, 20)  # Move E counts 20
     await w.poll()
-    w.printer.extrude(0, 10)  # 9.5 more: 1028.5
+    w.printer.extrude(0, 10)  # 10 more: 1030
     await w.poll()
     loc = w.tool_location
     assert await w.flag("B") == (
@@ -961,12 +961,12 @@ async def test_m3_staged_spool_flag_and_unload(world: World, caplog: pytest.LogC
     assert logged_once(caplog, logging.WARNING, found)
     assert logged_once(caplog, logging.INFO, f"set flag on spool {b}")
 
-    # The unload makes B active: it takes the 50 mm held, and the hold and flag end once.
-    # The unload rams 23 * 0.95 = 21.85 more first: 1050.35.
+    # The unload makes B active: it takes the 51 mm held, and the hold and flag end once.
+    # The unload rams 23 * 0.95 = 21.85 more first: 1051.85.
     await w.unload()
     records = await w.poll()
-    assert event_fields(records, "held_charged") == [{"spool": b, "mm": 50, "deleted_spool": a}]
-    assert w.charged(records, "B") == 50
+    assert event_fields(records, "held_charged") == [{"spool": b, "mm": 51, "deleted_spool": a}]
+    assert w.charged(records, "B") == 51
     tool = w.bridge.printers[0].tools[0]
     assert tool.active == b and tool.deleted_spool is None and tool.held_mm == 0
     await w.poll()
@@ -985,7 +985,7 @@ async def test_m3_staged_spool_claimed_takes_held_usage(
     w = world
     a, b = w.spools["A"], w.spools["B"]
     await baseline(w)
-    # A has usage since load, which a claim mustn't move: 15 * 0.95 = 14.25.
+    # A has usage since load, which a claim mustn't move: Move E counts 15.
     w.printer.extrude(0, 15)
     await w.poll()
     await w.move("B", w.tool_location)
@@ -993,27 +993,27 @@ async def test_m3_staged_spool_claimed_takes_held_usage(
     assert len(events(records, "swap_staged")) == 1
 
     await delete_spool(w.spoolman.client, a)
-    w.printer.extrude(0, 20)  # 19 more: 1033.25
+    w.printer.extrude(0, 20)  # 20 more: 1035
     records = await w.poll()
     assert charges(records) == []
     tool = w.bridge.printers[0].tools[0]
-    assert tool.active is None and tool.deleted_spool == a and tool.held_mm == 19
+    assert tool.active is None and tool.deleted_spool == a and tool.held_mm == 20
     loc = w.tool_location
     flag = await w.flag("B")
     assert flag is not None and "or when this spool is claimed" in flag
 
-    # The user ticks Claim held usage on B: B is active, and takes the 19 mm held and
-    # the 9 mm since (9.5 more: 1042.75), with no refund to the deleted spool.
+    # The user ticks Claim held usage on B: B is active, and takes the 20 mm held and
+    # the 10 mm since (10 more: 1045), with no refund to the deleted spool.
     w.printer.extrude(0, 10)
     await w.claim("B")
     records = await w.poll()
     assert event_fields(records, "claimed") == [
         {"spool": b, "replaced": None, "deleted_spool": a, "moved": [], "since": "reboot"}
     ]
-    assert event_fields(records, "held_charged") == [{"spool": b, "mm": 19, "deleted_spool": a}]
+    assert event_fields(records, "held_charged") == [{"spool": b, "mm": 20, "deleted_spool": a}]
     assert [(r["spool_id"], r["use_length"], r["reason"]) for r in charges(records)] == [
-        (b, 19.0, f"held after spool {a} was deleted"),
-        (b, 9.0, "extruded"),
+        (b, 20.0, f"held after spool {a} was deleted"),
+        (b, 10.0, "extruded"),
     ]
     assert [r for r in records if "failed" in r] == []
     tool = w.bridge.printers[0].tools[0]
@@ -1023,8 +1023,8 @@ async def test_m3_staged_spool_claimed_takes_held_usage(
 
     # The hold and B's flag end once, and once B is written, later use is B's alone. The
     # write's sync job ends with an 8 mm retract that its auto-retract feeds back before
-    # ramming 23 * 0.95 = 21.85: 1064.6. The 5 mm first feed the ram's 55 mm retraction
-    # back into the 40 mm gap: (15 + 5) * 0.95 = 19 more, 1083.6.
+    # ramming 23 * 0.95 = 21.85: 1066.85. The 5 mm Move E first feeds the ram's 55 mm
+    # retraction back into the 40 mm gap, 15 * 0.95 = 14.25, then counts its 5: 1086.1.
     await w.run_until(lambda: w.printer.job is None)
     w.printer.extrude(0, 5)
     records = await w.poll()
@@ -1036,7 +1036,7 @@ async def test_m3_staged_spool_claimed_takes_held_usage(
     assert logged_once(caplog, logging.WARNING, ended)
     assert logged_once(caplog, logging.INFO, f"cleared flag on spool {b}")
     assert logged_once(caplog, logging.INFO, f"cleared the claim on spool {b}")
-    assert w.charged(w.since(0), "B") == 19 + 9 + 41
+    assert w.charged(w.since(0), "B") == 20 + 10 + 41
 
 
 async def test_m3_deleted_spool_replaced_with_nothing_held(
@@ -1066,12 +1066,12 @@ async def test_m3_deleted_spool_replaced_with_nothing_held(
 
     # The printer still shows A's PLA, so B is written to it; then B's use is charged. The
     # write's sync job ends with an 8 mm retract that its auto-retract feeds back before
-    # ramming 23 * 0.95 = 21.85: 1021.85. The 10 mm first feed the ram's 55 mm retraction
-    # back into the 40 mm gap: (15 + 10) * 0.95 = 23.75 more, 1045.6.
+    # ramming 23 * 0.95 = 21.85: 1021.85. The 10 mm Move E first feeds the ram's 55 mm
+    # retraction back into the 40 mm gap, 15 * 0.95 = 14.25, then counts its 10: 1046.1.
     await w.run_until(lambda: w.printer.job is None)
     w.printer.extrude(0, 10)
     records = await w.poll()
-    assert w.charged(records, "B") == 45
+    assert w.charged(records, "B") == 46
     assert logged_once(caplog, logging.WARNING, found)
     assert logged_once(caplog, logging.WARNING, ended)
 
