@@ -10,6 +10,7 @@ import pytest
 
 from simulator import gcode, model, prusalink, sync
 from simulator.model import (
+    MODELS,
     Busy,
     Invalid,
     JobPhase,
@@ -17,6 +18,7 @@ from simulator.model import (
     PrintSpec,
     Reason,
     Segment,
+    SimPrinter,
     SimTool,
     Simulation,
     State,
@@ -89,13 +91,13 @@ def test_menu_use_dismisses_the_finished_screen():
     assert p.state is State.IDLE
     p.screen = State.STOPPED
     p.load(0, source="preset", name="PETG")
-    sim.tick(40)  # 108 mm of load and 253 mm of auto-retract at 10 mm/s
+    sim.tick(41)  # 148 mm of load and 253 mm of auto-retract at 10 mm/s
     assert p.state is State.IDLE
 
 
 def test_load_runs_its_steps():
-    # A Core One L loads 40 mm slow, 20 mm fast, writes the type, purges 40 mm and
-    # retracts 8, at 10 mm/s.
+    # A Core One L loads 40 mm slow, 20 mm fast, writes the type, purges 80 mm (its
+    # high-flow nozzle doubles the 40) and retracts 8, at 10 mm/s.
     sim, p = make()
     p.unload(0)
     run(sim, 3.1)
@@ -112,17 +114,17 @@ def test_load_runs_its_steps():
     assert shown(p) == {"name": "PETG"}
     assert tool0(p).process.phase == "PURGE"
     assert not tool0(p).path.loaded
-    sim.tick(4.0)  # the purge: (20 + 40) * 0.95
-    assert tool0(p).extruded == pytest.approx(base + 57)
+    sim.tick(8.0)  # the purge: (20 + 80) * 0.95
+    assert tool0(p).extruded == pytest.approx(base + 95)
     assert tool0(p).process.phase == "RETRACT"
     sim.tick(0.8)  # the retract only grows the gap, to 8
     t = tool0(p)
     # The auto-retract feeds the tracker's 8 mm back at once (gap 0), then runs its steps.
     assert t.process.phase == "RAM" and not t.path.loaded
-    assert t.extruded == pytest.approx(base + 57) and t.path.gap == 0
+    assert t.extruded == pytest.approx(base + 95) and t.path.gap == 0
     sim.tick(25.3)  # 253 mm of steps: the 8 mm feed and 15 of the 55 mm feed count
     assert t.path.loaded and t.process is None
-    assert t.extruded == pytest.approx(base + 57 + 23 * 0.95)
+    assert t.extruded == pytest.approx(base + 95 + 23 * 0.95)
     assert (t.path.gap, t.path.gap_valid, t.path.auto_retracted) == (40, False, 55)
     assert p.state is State.IDLE
 
@@ -146,8 +148,9 @@ def test_one_tick_runs_a_whole_load():
     sim.tick(100.0)
     t = tool0(p)
     assert t.path.loaded and t.process is None and p.state is State.IDLE
-    # (20 + 40) past the 40 mm gap, then the auto-retract's 8 + 15: 83 * 0.95.
-    assert t.extruded - base == pytest.approx(78.85)
+    # (20 + 80) past the 40 mm gap, the high-flow purge doubled, then the auto-retract's
+    # 8 + 15: 123 * 0.95.
+    assert t.extruded - base == pytest.approx(116.85)
     assert t.material == Material("ASA", "#de3129", **p.model.preset_temperatures("ASA"))
 
 
@@ -156,13 +159,13 @@ def test_menu_load_clears_color_and_uuid():
     p.unload(0)
     sim.tick(3)
     p.load(0, source="preset", name="PETG")
-    sim.tick(40)
+    sim.tick(41)
     assert tool0(p).material == Material("PETG", adhoc=False, **p.model.preset_temperatures("PETG"))
     assert tool0(p).previous == PLA  # a preset leaves the ad-hoc slot alone
     p.unload(0)
     sim.tick(3)
     p.load(0, source="preset", name="PLA", color="#ff0000")
-    sim.tick(40)
+    sim.tick(41)
     picked = Material("PLA", "#ff0000", **p.model.preset_temperatures("PLA"))
     assert tool0(p).material == picked and tool0(p).previous == picked
 
@@ -172,7 +175,7 @@ def test_runout_reload_restores_a_preset_not_the_adhoc_slot():
     p.unload(0)
     sim.tick(3)
     p.load(0, source="preset", name="PETG")
-    sim.tick(40)
+    sim.tick(41)
     p.start_print(one_segment(100, preheat_s=0))
     sim.tick(0.8 + 1)
     p.runout(0)
@@ -633,12 +636,12 @@ def test_jam_adds_an_extra_purge_on_reload():
     before, fed = tool0(p).extruded, p.job.fed_mm
     p.load(0)
     reload_ends(sim, p)
-    # Past the 40 mm gap: the 20 mm fast load, the 40 mm purge and the 60 mm jam purge,
-    # times 0.95. The retract, prime and retract that follow only move within the gap. The
+    # Past the 40 mm gap: the 20 mm fast load, the 80 mm high-flow purge and the 60 mm jam
+    # purge, times 0.95. The retract, prime and retract that follow only move within the gap. The
     # change ends with its reload, and the tick that ends it prints a little.
     assert p.state is State.PRINTING
     ran = p.job.fed_mm - fed
-    assert tool0(p).extruded == pytest.approx(before + (20 + 40 + 60 + ran) * 0.95)
+    assert tool0(p).extruded == pytest.approx(before + (20 + 80 + 60 + ran) * 0.95)
 
 
 def test_jam_cleared_without_unloading_counts_nothing():
@@ -1471,6 +1474,27 @@ def test_a_snapshot_keeps_the_checks_and_the_question():
     assert p.to_json()["checks"] == "abort"
     assert p.to_json()["job"]["attention"]["fatal"] is True
     assert sim.to_json()["options"]["checks"] == ["ignore", "warn", "abort"]
+
+
+# `nozzle_is_high_flow` in `config_store/defaults.hpp`: INDX sets every tool, and the Core
+# One, Core One L and iX builds the one nozzle.
+HIGH_FLOW = {"4.1.0", "7.1.0", "7.2.0", "8.1.0", "7.10.0", "8.10.0"}
+
+
+@pytest.mark.parametrize("code", MODELS)
+def test_a_printer_s_nozzle_defaults_to_its_model_s(code):
+    printer = SimPrinter("p", 8001, "k", MODELS[code])
+    assert printer.high_flow is (code in HIGH_FLOW) is MODELS[code].high_flow
+    assert printer.to_json()["high_flow"] is (code in HIGH_FLOW)
+
+
+@pytest.mark.parametrize(("code", "flag"), [("8.1.0", False), ("1.4.1", True)])
+def test_an_explicit_nozzle_overrides_the_model_and_a_snapshot_keeps_it(code, flag):
+    sim = Simulation()
+    sim.add(SimPrinter("p", 8001, "k", MODELS[code], high_flow=flag))
+    other = Simulation()
+    other.restore(json.loads(json.dumps(sim.snapshot())))
+    assert sim.printers["p"].high_flow is flag and other.printers["p"].high_flow is flag
 
 
 def test_a_running_job_logs_its_checks_and_skips_other_lines():

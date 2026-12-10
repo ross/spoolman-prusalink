@@ -203,10 +203,9 @@ def check(name: str, rec: Recorder) -> None:
 
 
 def recorder() -> Recorder:
+    # The traced Core One L has the high-flow nozzle its build sets by default, which the
+    # model gives it.
     sim, printer = make(**SETTINGS)
-    # The traced Core One L has the high-flow nozzle its build sets by default
-    # (`nozzle_is_high_flow` in `defaults.hpp`), which doubles a load's purge.
-    printer.high_flow = True
     return Recorder(sim, printer)
 
 

@@ -281,7 +281,10 @@ async def test_a_runout_before_any_poll_saw_the_job_is_a_swap_before_the_print(
     assert (tool.job_id, tool.pending_job, tool.pending_empty) == (None, printer.job.id, True)
 
     printer.load(0)
-    await station.run_until(lambda: station.tool.process is None, poll_every=1.0)
+    # No poll during the reload: the simulator counts the high-flow nozzle's 80 mm purge as
+    # it runs, where the printer counts it all when it's planned, with the type (F3), so a
+    # poll mid-purge would take the rest of the purge for the print's first extrusion.
+    station.tick_until(lambda: station.tool.process is None)
     await bridge.poll()
     tool = bridge.printers[0].tools[0]
     assert tool.job_id is None and tool.pending_job == printer.job.id

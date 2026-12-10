@@ -26,8 +26,16 @@ def test_example_builds():
 
 
 def test_high_flow_reaches_the_printer(tmp_path):
-    sim = sim_from(tmp_path, printer("high_flow = true") + printer(name="q"))
-    assert sim.printers["p"].high_flow and not sim.printers["q"].high_flow
+    # The MK4 defaults to a standard nozzle and the Core One L to a high-flow one.
+    text = (
+        printer("high_flow = true", model="1.4.0")
+        + printer(name="q", model="1.4.0")
+        + printer(name="r")
+        + printer("high_flow = false", name="s")
+    )
+    sim = sim_from(tmp_path, text)
+    flags = {name: p.high_flow for name, p in sim.printers.items()}
+    assert flags == {"p": True, "q": False, "r": True, "s": False}
 
 
 def test_tool_with_color_and_uuid_is_adhoc(tmp_path):

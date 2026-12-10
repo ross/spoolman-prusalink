@@ -74,16 +74,16 @@ class Family(NamedTuple):
 
 
 FAMILIES = {
-    "8.1.0": Family(  # Core One L: 40 slow, 20 fast, 40 purge, an 8 mm retract.
+    "8.1.0": Family(  # Core One L: 40 slow, 20 fast, 80 high-flow purge, an 8 mm retract.
         {
             # From gap 0, 100 printed; the end retracts 8, feeds them back and counts the
             # auto-retract's 23. 123 * 0.95 = 116.85: 1000 to 1116.85.
             "print 1": {1: 116},
             # 55 stored is fully retracted, so the unload is cold and counts nothing. The
-            # load from gap 40: 20 fast past it, 40 purge; the auto-retract feeds the 8
-            # back and counts 23. 83 * 0.95 = 78.85: 1195.70.
-            "swap": {3: 79},
-            # The deretract's 15, 100 printed, the end's 23: 138 * 0.95 = 131.1: 1326.80.
+            # load from gap 40: 20 fast past it, 80 purge; the auto-retract feeds the 8
+            # back and counts 23. 123 * 0.95 = 116.85: 1233.70.
+            "swap": {3: 117},
+            # The deretract's 15, 100 printed, the end's 23: 138 * 0.95 = 131.1: 1364.80.
             "print 2": {3: 131},
             "reboot": {},
             # From 0 with 55 stored, so a full gap: 15 + 10 + 23 = 48 * 0.95 = 45.6.
@@ -105,12 +105,12 @@ FAMILIES = {
         None,
         uuids=False,
     ),
-    "4.1.0": Family(  # iX: 40 slow, 45 fast, 40 purge in 5 mm steps, no retract after it.
+    "4.1.0": Family(  # iX: 40 slow, 45 fast, 80 high-flow purge in 5 mm steps, no retract.
         {
             "print 1": {1: 116},
-            # From gap 40: 45 fast, 40 purge, 23: 108 * 0.95 = 102.6. 1116.85 to 1219.45.
-            "swap": {3: 103},
-            "print 2": {3: 131},  # 1219.45 + 131.1 = 1350.55
+            # From gap 40: 45 fast, 80 purge, 23: 148 * 0.95 = 140.6. 1116.85 to 1257.45.
+            "swap": {3: 141},
+            "print 2": {3: 131},  # 1257.45 + 131.1 = 1388.55
             "reboot": {},
             "print 3": {3: 45},
         },

@@ -320,6 +320,11 @@ class ModelInfo:
     # Whether the build has HAS_HUMAN_INTERACTIONS in `ProjectOptions.cmake`. Without it, a
     # menu unload waits for the filament sensor to clear (`pause.cpp:1280-1301`).
     human_interactions: bool = True
+    # Whether the build's nozzle defaults to high flow: bit 0 of `nozzle_is_high_flow` in
+    # `config_store/defaults.hpp`, which doubles a load's purge (`pause_settings.cpp`). INDX
+    # sets every tool's bit and the Core One builds and the iX the one nozzle's; the
+    # simulator keeps one flag for all tools.
+    high_flow: bool = False
     # How the build works its chamber vents, or None for a build without HAS_CHAMBER_VENTS
     # in `ProjectOptions.cmake`. Vent control is a menu setting. This is the base variant's
     # default (`variant_features` in `src/common/printer_variant/coreone.cpp` and
@@ -507,6 +512,7 @@ MODELS = _models(
         IX_EXTRUDER,
         LOAD_CELL_PRESETS,
         human_interactions=False,
+        high_flow=True,
         group="ix",
         checks=IX_CHECKS,
     ),
@@ -518,6 +524,7 @@ MODELS = _models(
         uuids=True,
         mmu=True,
         vents=Vents.MANUAL,
+        high_flow=True,
         group="coreone",
         checks=CORE_ONE_CHECKS,
         mmu_slicer=CORE_ONE_MMU_SLICER,
@@ -530,6 +537,7 @@ MODELS = _models(
         uuids=True,
         mmu=True,
         vents=Vents.MANUAL,
+        high_flow=True,
         group="coreone",
         checks=CORE_ONE_CHECKS,
     ),
@@ -541,6 +549,7 @@ MODELS = _models(
         uuids=True,
         mmu=True,
         vents=Vents.AUTOMATIC,
+        high_flow=True,
         group="coreonel",
         checks=CORE_ONE_CHECKS,
         mmu_slicer=CORE_ONE_MMU_SLICER,
@@ -553,6 +562,7 @@ MODELS = _models(
         gap_mm=27.0,
         max_tools=8,
         vents=Vents.MANUAL,
+        high_flow=True,
         group="coreone_indx",
         checks=INDX_CHECKS,
         feed=Feed.INDX,
@@ -566,6 +576,7 @@ MODELS = _models(
         gap_mm=27.0,
         max_tools=8,
         vents=Vents.AUTOMATIC,
+        high_flow=True,
         group="coreonel_indx",
         checks=INDX_CHECKS,
         feed=Feed.INDX,
@@ -992,7 +1003,9 @@ class SimPrinter:
     # The menu's switch for every filament sensor at once. Off, no sensor reads, so no
     # runout, no idle sensor clear, and no filament check at the preview.
     sensors: bool = True
-    high_flow: bool = False  # a high-flow nozzle, which doubles the load's purge
+    # A high-flow nozzle, which doubles the load's purge. None means the model's default,
+    # which `__post_init__` sets; False is a user who fitted a standard nozzle.
+    high_flow: bool | None = None
     # The user's auto-retract switch. It has effect only on a model whose extruder has
     # one; INDX always auto-retracts, and a build without the sequence never does.
     auto_retract: bool = True
@@ -1007,6 +1020,8 @@ class SimPrinter:
     mmu: MmuUnit | None = None
 
     def __post_init__(self) -> None:
+        if self.high_flow is None:
+            self.high_flow = self.model.high_flow
         # Not fields, so asdict() and snapshots leave them out.
         self._sim: Simulation | None = None
         if self.mmu is not None:

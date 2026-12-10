@@ -49,7 +49,8 @@ def test_defaults(tmp_path):
     assert (cfg.host, cfg.control_port, cfg.settings) == ("127.0.0.1", 8000, {})
     p = cfg.printers[0]
     assert (p.port, p.api_key, p.firmware, p.checks) == (8001, "sim-p", None, "warn")
-    assert not p.high_flow and p.auto_retract and p.sensors
+    # No high_flow: the model's default, which `build` resolves.
+    assert p.high_flow is None and p.auto_retract and p.sensors
     assert [t.index for t in p.tools] == [0]
     assert p.tools[0].material is None
 
@@ -69,7 +70,8 @@ def test_settings_overrides(tmp_path):
 
 
 def test_high_flow(tmp_path):
-    assert load(write(tmp_path, printer("high_flow = true"))).printers[0].high_flow
+    assert load(write(tmp_path, printer("high_flow = true"))).printers[0].high_flow is True
+    assert load(write(tmp_path, printer("high_flow = false"))).printers[0].high_flow is False
 
 
 def test_sensors_off(tmp_path):

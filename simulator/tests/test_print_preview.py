@@ -57,25 +57,25 @@ def test_an_empty_tool_asks_then_waits_for_a_load_at_the_preview():
     assert seen(p) == ("BUSY", None, None)
     assert not p.can_print() and p.actions_json()["cancel"] == "the preview's load is running"
     # The load from the empty tool's 40 mm gap: the 40 mm slow load fills the gap and
-    # counts nothing, the 20 mm fast load and the 40 mm purge count, and the 8 mm retract
-    # after the purge opens a gap of 8. No auto-retract, since the printer counts as
-    # printing, and no prime, since it's a plain load: 60 * 0.95 = 57. That's 108 mm at
+    # counts nothing, the 20 mm fast load and the 80 mm high-flow purge count, and the 8 mm
+    # retract after the purge opens a gap of 8. No auto-retract, since the printer counts as
+    # printing, and no prime, since it's a plain load: 100 * 0.95 = 95. That's 148 mm at
     # 10 mm/s.
     # The type matches the file's, so the print begins in the same tick: the blip, then
     # the preheat, which moves nothing.
-    sim.tick(10.8)
+    sim.tick(14.8)
     assert p.job.phase is JobPhase.PREHEAT and seen(p) == ("PRINTING", 1, "PRINTING")
-    assert p.tools[0].extruded == pytest.approx(57)
+    assert p.tools[0].extruded == pytest.approx(95)
     assert p.tools[0].material.name == "PLA" and p.tools[0].path.gap == pytest.approx(8)
-    # 9.5 s of preheat are left. Then 1.9 s at 5 mm/s print 9.5 mm: the first 8 fill the
-    # gap and 1.5 count, 57 + 1.425 = 58.425.
-    sim.tick(9.5 + 1.9)
-    assert p.tools[0].extruded == pytest.approx(58.425)
-    # The last 0.5 mm count, 58.9. The end of the print retracts 8 mm and stores it, and
-    # the auto-retract feeds it back and counts its 23 mm: 58.9 + 21.85 = 80.75.
+    # 5.5 s of preheat are left. Then 1.9 s at 5 mm/s print 9.5 mm: the first 8 fill the
+    # gap and 1.5 count, 95 + 1.425 = 96.425.
+    sim.tick(5.5 + 1.9)
+    assert p.tools[0].extruded == pytest.approx(96.425)
+    # The last 0.5 mm count, 96.9. The end of the print retracts 8 mm and stores it, and
+    # the auto-retract feeds it back and counts its 23 mm: 96.9 + 21.85 = 118.75.
     sim.tick(10)
     assert p.state is State.FINISHED and p.job_counter == 1
-    assert p.tools[0].extruded == pytest.approx(80.75) and p.tools[0].unload_count == 0
+    assert p.tools[0].extruded == pytest.approx(118.75) and p.tools[0].unload_count == 0
 
 
 def test_the_load_is_the_user_s_choice_and_the_type_check_follows_it():
@@ -84,7 +84,7 @@ def test_the_load_is_the_user_s_choice_and_the_type_check_follows_it():
     sim.tick(0.5)
     p.tap_through()
     p.load(0, source="preset", name="PETG")
-    sim.tick(10.8)
+    sim.tick(14.8)  # the 148 mm load
     assert str(p.job.attention) == "wrong filament: T0 holds PETG, not PLA"
     assert seen(p) == ("ATTENTION", 1, "PAUSED")
     p.tap_through()  # Ok
@@ -444,7 +444,7 @@ async def test_the_preview_of_a_print_over_http(client):
     assert await read(c) == ("ATTENTION", 1, 200, "PAUSED")  # waits for a load
     p.load(0, source="preset", name="PLA")
     assert await read(c) == ("BUSY", None, 204, None)  # the preview's load
-    sim.tick(10.8)
+    sim.tick(14.8)
     assert await read(c) == ("ATTENTION", 1, 200, "PAUSED")  # wrong filament
     p.tap_through()
     assert await read(c) == ("IDLE", None, 204, None)  # the start blip
