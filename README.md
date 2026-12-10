@@ -567,6 +567,13 @@ you choose a print in the printer's menus, which read as idle too.
 `sync_delay = 0` runs the job at the first idle poll, including one in the
 moment after a power cut, so a write due during a print can lose that print.
 
+On a printer whose chamber vents move on their own, a Core One L or a Core
+One set to automatic vent control, a print's start reads idle with no job
+for about 13 s while the vents move. A write that comes due then is
+uploaded, and the printer ignores it, so the write is made after the
+print. If the retry is ignored too, the spool is flagged "didn't take", as
+for any write that didn't take.
+
 Requirements for a write:
 
 - The bridge must support the printer's model. At startup and after each
