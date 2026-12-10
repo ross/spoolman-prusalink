@@ -236,8 +236,10 @@ Paths are in the firmware at `ff61540d4`.
 | Nozzle-cleaner sequences | On the iX and INDX, a file under `/usb/macros/nozzle_cleaner/` replaces a built-in sequence, the INDX purges included. The simulator assumes the built-in ones. | `gcode_loader.cpp:24-30, 105-115` |
 
 With the gap full, a Core One L menu load counts 20 mm before the type
-appears and 63 mm after: the 40 mm purge and the auto-retract's 23. That's
-83 mm commanded, 78.85 mm at the 0.95 ratio. The F3 trace will confirm the
+appears and 103 mm after: the 80 mm purge of its default high-flow nozzle and
+the auto-retract's 23. That's 123 mm commanded, 116.85 mm at the 0.95 ratio.
+With a standard nozzle the purge is 40 mm, so the load counts 63 mm after the
+type, 83 mm commanded and 78.85 mm counted. The F3 trace will confirm the
 split.
 
 ### The print preview

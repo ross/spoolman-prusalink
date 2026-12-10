@@ -191,10 +191,10 @@ that trace. The points that matter for the bridge, in short:
   fixed 25 mm. An idle load then auto-retracts. A reload during a print
   primes 4 mm and retracts 8 mm instead, and the change's end puts the tool
   back at the gap it had when the change began. From a full gap, a Core One L load
-  counts 20 mm before the material shows and 63 mm after, times the feed
-  ratio: 40 mm of purge and 23 mm of auto-retract ramming. With the
-  high-flow nozzle the Core One and Core One L ship with, the purge is
-  80 mm. A load's waits for the user are settings that default to 0:
+  counts 20 mm before the material shows and 103 mm after, times the feed
+  ratio: 80 mm of purge, for the high-flow nozzle it ships with, and 23 mm of
+  auto-retract ramming. With a standard nozzle the purge is 40 mm and the load
+  counts 63 mm after. A load's waits for the user are settings that default to 0:
   `insert_seconds` before the filament reaches the sensor, which reads none
   until then, `continue_seconds` at the sensor, `purge_park_seconds` for the
   head's move to the purge, and `color_seconds` at the color question after
