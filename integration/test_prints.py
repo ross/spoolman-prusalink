@@ -171,13 +171,13 @@ async def test_p8_cancelled_during_preheat_is_not_a_print_start(
     a, b = w.spools["A"], w.spools["B"]
     await baseline(w)
 
-    w.printer.extrude(0, 30)  # 30 * 0.95 = 28.5
-    await w.unload()  # It rams 23 first: 1028.5 + 23 * 0.95 = 1050.35.
+    w.printer.extrude(0, 30)  # counts 30
+    await w.unload()  # It rams 23 first: 1030 + 23 * 0.95 = 1051.85.
     records = await w.poll()
     assert len(events(records, "swap_unconfirmed")) == 1
     await w.swap_cycle(source="tag", name=PETG[0], color=PETG[1])
     records = await w.poll()
-    # LOADS["8.1.0"], 116.85, on top of 1050.35: 1167.20, so 1167 - 1050 = 117.
+    # LOADS["8.1.0"], 116.85, on top of 1051.85: 1168.70, so 1168 - 1051 = 117.
     assert w.charged(records, "A") == 117
     # A is still active and the printer shows B's tag, so that poll wrote A back.
     await w.run_until(lambda: w.printer.job is None)
@@ -372,8 +372,8 @@ async def test_p10_spoolman_changed_mid_print_is_staged(world: World):
     w.printer.dismiss()
 
     # 1000, the print's 380 and its end's 23 mm ram, 21.85: 1401.85. The ram left the
-    # filament 55 mm retracted, so the extrude feeds 15 past the gap first, and the unload
-    # rams 23: (15 + 10 + 23) * 0.95 = 45.6, so 1447.45.
+    # filament 55 mm retracted, so the extrude feeds 15 past the gap first, then counts the
+    # 10 dialed, and the unload rams 23: (15 + 23) * 0.95 + 10 = 46.1, so 1447.95.
     w.printer.extrude(0, 10)
     await w.unload()
     records = await w.poll()
@@ -382,7 +382,7 @@ async def test_p10_spoolman_changed_mid_print_is_staged(world: World):
 
     records = await w.swap_cycle(poll_every=0.3, source="tag", name=PETG[0], color=PETG[1])
     records += await w.poll()
-    # LOADS["8.1.0"], 116.85, on top of 1447.45: 1564.30, so 1564 - 1447 = 117.
+    # LOADS["8.1.0"], 116.85, on top of 1447.95: 1564.80, so 1564 - 1447 = 117.
     assert w.charged(records, "B") == 117
     assert w.charged(records, "A") == 0
 

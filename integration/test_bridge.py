@@ -40,10 +40,10 @@ async def test_b1_first_start(world: World):
     ]
     assert charges(records) == []
 
-    w.printer.extrude(0, 10)  # 10 * 0.95 = 9.5: the counter reads 1009
+    w.printer.extrude(0, 10)  # Move E counts the 10 dialed: the counter reads 1010
     records = await w.poll()
-    assert [(r["use_length"], r["reason"]) for r in charges(records)] == [(9, "extruded")]
-    assert w.charged(w.since(0), "A") == 9
+    assert [(r["use_length"], r["reason"]) for r in charges(records)] == [(10, "extruded")]
+    assert w.charged(w.since(0), "A") == 10
 
 
 async def test_b2_restart_mid_print(world: World):
@@ -84,11 +84,11 @@ async def test_b4_database_lost(world: World):
     w = world
     a = w.spools["A"]
     await w.poll()
-    w.printer.extrude(0, 20)  # 20 * 0.95 = 19
-    await w.unload()  # It rams 23 first: 23 * 0.95 = 21.85, so 1040.85.
+    w.printer.extrude(0, 20)  # counts 20
+    await w.unload()  # It rams 23 first: 23 * 0.95 = 21.85, so 1041.85.
     records = await w.poll()
     assert len(events(records, "swap_unconfirmed")) == 1
-    assert w.charged(records, "A") == 40
+    assert w.charged(records, "A") == 41
     flag = await w.flag("A")
     assert flag is not None and "unloaded" in flag
 
@@ -110,7 +110,7 @@ async def test_b4_database_lost(world: World):
     records = await w.poll()
     assert [e["event"] for e in events(records)] == ["swap_staged"]
     assert charges(records) == []
-    assert w.charged(lost + w.since(0), "A") == 40
+    assert w.charged(lost + w.since(0), "A") == 41
     assert await w.used("B") == 0
     # With the swap forgotten, B's tag on the printer is drift on A, the active spool: its
     # UUID isn't A's. The tag's name and color aren't compared, since it isn't written.
@@ -141,11 +141,11 @@ async def test_b5_fields_registered_on_a_fresh_spoolman(
     assert keys["uuid"] not in fields
 
     # An unconfirmed swap's flag goes in the new field.
-    w.printer.extrude(0, 30)  # 30 * 0.95 = 28.5: the counter reads 1028
-    await w.unload()  # It rams 23 first: 1028.5 + 23 * 0.95 = 1050.35.
+    w.printer.extrude(0, 30)  # counts 30: the counter reads 1030
+    await w.unload()  # It rams 23 first: 1030 + 23 * 0.95 = 1051.85.
     records = await w.poll()
     assert len(events(records, "swap_unconfirmed")) == 1
-    assert w.charged(records, "A") == 50
+    assert w.charged(records, "A") == 51
     flag = await w.flag("A")
     assert flag is not None and "unloaded with no Spoolman change" in flag
 
@@ -155,7 +155,7 @@ async def test_b5_fields_registered_on_a_fresh_spoolman(
     await w.poll()
     await w.swap_cycle(source="preset", name=PETG[0])
     records = await w.poll()
-    # LOADS["8.1.0"], 116.85, on top of 1050.35: 1167.20, so 1167 - 1050 = 117.
+    # LOADS["8.1.0"], 116.85, on top of 1051.85: 1168.70, so 1168 - 1051 = 117.
     assert w.charged(records, "B") == 117
     w.advance(1.5)
     fields = await w.spoolman.fields_by_key()
@@ -202,11 +202,11 @@ async def test_b5_field_with_the_wrong_type(world: World, caplog: pytest.LogCapt
     for _ in range(3):
         w.printer.extrude(0, 10)
         await w.poll()
-    # 30 * 0.95 = 28.5, the unload's 23 mm ram, the 116.85 load and the 30 mm extruded,
-    # after the first extrude feeds back the load's 55 mm retraction, 15 past the gap (the
+    # The 30 dialed, the unload's 23 mm ram, the 116.85 load and the 30 mm dialed, after
+    # the first extrude feeds back the load's 55 mm retraction, 15 past the gap (the
     # write's sync job skips its auto-retract, already retracted):
-    # 28.5 + 23 * 0.95 + 116.85 + (15 + 30) * 0.95 = 209.95.
-    assert w.charged(w.since(0), "A") == w.counter - 1000 == 209
+    # 30 + 23 * 0.95 + 116.85 + 15 * 0.95 + 30 = 212.95.
+    assert w.charged(w.since(0), "A") == w.counter - 1000 == 212
     assert await w.used("A") > 0
 
     # The bridge would flag A, but leaves the field alone, and says so once.
@@ -233,11 +233,11 @@ async def test_b5_field_setup_fails_then_recovers(world: World, caplog: pytest.L
 
     records = await w.poll()
     assert len(events(records, "baseline")) == 1
-    w.printer.extrude(0, 30)  # 30 * 0.95 = 28.5
-    await w.unload()  # It rams 23 first: 1028.5 + 23 * 0.95 = 1050.35.
+    w.printer.extrude(0, 30)  # counts 30
+    await w.unload()  # It rams 23 first: 1030 + 23 * 0.95 = 1051.85.
     records = await w.poll()
     assert len(events(records, "swap_unconfirmed")) == 1
-    assert w.charged(records, "A") == 50
+    assert w.charged(records, "A") == 51
     await w.poll()
     assert key not in await w.spoolman.fields_by_key()
     assert "unloaded with no Spoolman change" in " | ".join(
@@ -266,16 +266,16 @@ async def test_b6_second_bridge_on_one_database_is_refused(world: World):
     with pytest.raises(DatabaseError, match="another bridge is running on the same database"):
         Bridge.from_config(w.cfg)
 
-    w.printer.extrude(0, 20)  # 20 * 0.95 = 19: the counter reads 1019
+    w.printer.extrude(0, 20)  # counts 20: the counter reads 1020
     records = await w.poll()
-    assert w.charged(records, "A") == 19
+    assert w.charged(records, "A") == 20
 
     # Once the first bridge stops, a bridge starts on its database and carries on.
     await w.restart()
-    w.printer.extrude(0, 10)  # 9.5 more: 1028.5
+    w.printer.extrude(0, 10)  # 10 more: 1030
     records = await w.poll()
     assert events(records) == []
-    assert w.charged(records, "A") == 9
+    assert w.charged(records, "A") == 10
 
 
 def foreign(path: Path) -> None:

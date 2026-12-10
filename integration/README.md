@@ -316,7 +316,7 @@ end Status.
 | C3 | `test_counters.py::test_c3_reboot_and_unload_in_one_poll` | Reboot and an unload in the same poll: the reboot is handled first, then the unload. |
 | C4 | `test_counters.py::test_c4_counter_goes_backward` | Counter goes backward within one boot: an anomaly, no charge, and later use charged. |
 | C5 | `test_counters.py::test_c5_extruded_at_unload_out_of_range` | `extruded_at_unload` past the counter: clamped to it, an anomaly, the unload charged. |
-| C6 | `test_counters.py::test_c6_manual_extrude_and_retract` | Extrude and retract from the menu: extrusion charged, a retraction charges nothing. |
+| C6 | `test_counters.py::test_c6_manual_extrude_and_retract` | Move E from the menu: extrusion charged as dialed, a retraction charges nothing. |
 | C7 | `test_counters.py::test_c7_print_through_an_empty_tool_is_reported_lost` | Print through an empty tool: its usage reported lost and a warning logged once. |
 | C7 | `test_counters.py::test_c7_sensors_off_warned_once` | Filament sensors turned off: a warning logged once, and its end once when they're on. |
 | C7 | `test_counters.py::test_c7_tool_reports_no_filament` | Tool reports no filament after a sensor fault: usage held until filament is back. |

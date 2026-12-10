@@ -266,9 +266,9 @@ async def test_c8_firmware_without_usage_counters(world: World, caplog: pytest.L
     assert len(events(records, "baseline")) == 1 and charges(records) == []
     assert logged_once(caplog, logging.ERROR, "now reports filament; resuming")
     w.printer.extrude(0, 5)
-    # The Core One L counts 5 * 0.95 = 4.75 on top of 1057, three times 20 * 0.95; the MINI
-    # feeds 1:1.
-    assert w.charged(await w.poll(), "A") == {"8.1.0": 4, "2.1.0": 5}[w.printer.model.code]
+    # Move E counts the mm dialed on both, the Core One L's 0.95 feed ratio included: 5 on
+    # top of 1060, three times 20.
+    assert w.charged(await w.poll(), "A") == 5
     assert logged_once(caplog, logging.ERROR, "has no usage counters")
 
 
@@ -307,33 +307,33 @@ async def test_s1_spoolman_first_swap_on_an_mk4s(world: World):
     await baseline(w)
 
     await w.move("B", w.tool_location)
-    w.printer.extrude(0, 20)  # 20 * 0.95 = 19
+    w.printer.extrude(0, 20)  # counts 20
     records = await w.poll()
-    assert len(events(records, "swap_staged")) == 1 and w.charged(records, "A") == 19
+    assert len(events(records, "swap_staged")) == 1 and w.charged(records, "A") == 20
 
-    # The unload rams 23 first: 21.85, 1040.85.
+    # The unload rams 23 first: 21.85, 1041.85.
     await w.unload()
     records = await w.poll()
     assert event_fields(records, "swap_committed") == [{"from_spool": a, "to_spool": b}]
-    assert w.charged(records, "A") == 1040 - 1019
+    assert w.charged(records, "A") == 1041 - 1020
 
-    # No tag reader, so a menu load. LOADS["1.4.1"], 111.15, on top of 1040.85: 1152.00,
-    # which the counter's float sum leaves a hair under, so it reads 1151.
+    # No tag reader, so a menu load. LOADS["1.4.1"], 111.15, on top of 1041.85: 1153.00,
+    # which the counter's float sum leaves a hair under, so it reads 1152.
     # The write's job counts nothing: the load left the filament auto-retracted.
     records = await w.swap_cycle(poll_every=0.3, source="preset", name=PETG[0])
     records += await w.poll()
     await w.run_until(lambda: w.printer.job is None)
     records += await w.poll()
-    assert w.charged(records, "B") == 1151 - 1040
+    assert w.charged(records, "B") == 1152 - 1041
     assert "M865.1" not in w.printer.files[SYNC_FILE]
     assert w.material() == (PETG[0], PETG[1], None)
     assert await w.spoolman.extra(b, UUID_FIELD) is None
 
     # The next print: the deretract's 15, 400 printed, the end's 23. 438 * 0.95 = 416.1,
-    # on top of 1152.00: 1568.10.
+    # on top of 1153.00: 1569.10.
     records = await w.start_print(print_spec())
     records += await w.finish_print()
-    assert w.charged(records, "B") == 1568 - 1151 and w.charged(records, "A") == 0
+    assert w.charged(records, "B") == 1569 - 1152 and w.charged(records, "A") == 0
     assert await w.flag("A") is None and await w.flag("B") is None
 
 
@@ -568,21 +568,21 @@ async def test_m5_spool_with_no_weights_and_no_vendor(
     assert (await w.spoolman.get(a))["filament"].get("vendor") is None
     await baseline(w)
 
-    w.printer.extrude(0, 1000)  # 1000 * 0.95 = 950
+    w.printer.extrude(0, 1000)  # counts 1000
     records = await w.poll()
     [charge] = charges(records, a)
-    assert charge["use_length"] == 950.0
+    assert charge["use_length"] == 1000.0
     assert await w.used("A") == pytest.approx(charge["grams"], abs=0.01) and charge["grams"] > 0
     assert (await w.spoolman.get(a)).get("remaining_weight") is None
     name = f"{w.spoolman.prefix} PLA"  # No vendor's name before it.
-    assert logged(caplog, logging.INFO, f"CHARGE spool {a} ({name}): +950 mm")
+    assert logged(caplog, logging.INFO, f"CHARGE spool {a} ({name}): +1000 mm")
 
     # Far past anything the spool could hold: still charged, with no weight to go negative.
     await set_used(w, "A", 5000.0)
     for _ in range(3):
         w.printer.extrude(0, 1000)
         records = await w.poll()
-        assert [r["use_length"] for r in charges(records, a)] == [950.0]
+        assert [r["use_length"] for r in charges(records, a)] == [1000.0]
     assert await w.used("A") > 5000
     assert not logged(caplog, logging.INFO, f"spool {a} shows -")
     assert await w.flag("A") is None
